@@ -27,7 +27,7 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Same toolchain setup as ci.yml. rust-toolchain.toml pins the channel, so this only has
       # to make rustup present.
@@ -41,7 +41,7 @@ jobs:
       # Cached separately from the cargo build: a 41 MB download that never changes unless the
       # pinned version in build.ps1 does.
       - name: Cache WiX toolset
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/installer-tools
           key: ${{ runner.os }}-wix-${{ hashFiles('installer/build.ps1') }}
@@ -69,7 +69,7 @@ jobs:
         shell: powershell
         run: ./installer/verify.ps1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fpapp-installer
           path: target/installer/*.msi
