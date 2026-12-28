@@ -51,7 +51,7 @@ A warning is logged for the first year cash is negative and for the year savings
 ### Household, tax and rules settings
 
 - `settings.spouse` (`yearBorn`, `ageRetire`, `ageDie`) adds a second person. The plan runs to `Settings::year_end()`, the later death. Accounts with an `owner` of `"spouse"` use the spouse's age.
-- `settings.taxMode` is `flat` (the two rates) or `brackets` (2025 federal brackets, standard deduction and capital-gains tiers for `settings.filingStatus`, indexed by inflation from 2025 — see `inputs/tax.rs`). Everything goes through `Settings::income_tax`.
+- `settings.taxMode` is `flat` (the two rates) or `brackets` (brackets, standard deduction and capital-gains tiers from a `TaxTable`, indexed by inflation from the table's `year`: `settings.taxTable` if the plan has one, otherwise the published federal table for `settings.filingStatus` and the plan's first year — see `inputs/tax.rs`, where a new year's figures are added to `FEDERAL`). Everything goes through `Settings::income_tax`.
 - `settings.rules.rmd` and `settings.rules.earlyWithdrawalPenalty` switch on the age-based rules in `rules.rs`.
 
 ### Variable returns

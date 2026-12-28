@@ -277,7 +277,15 @@ fn add_account(app: &mut FpApp, account_type: &str) {
         app.data["accounts"] = json!({});
     }
     let uuid = Uuid::new_v4().to_string();
-    let account = default_account(account_type);
+    let mut account = default_account(account_type);
+    if account_type == "hsa" {
+        // a new HSA starts capped at the federal limit for the plan's first year
+        let year_start = app.data["settings"]["yearStart"].as_u64().unwrap_or(0) as u32;
+        let (limit, catch_up) =
+            accounts::federal_hsa_limit(accounts::HsaCoverage::SelfOnly, year_start);
+        account["contributionLimit"] = json!(limit);
+        account["catchUp"] = json!(catch_up);
+    }
     if let Some(accounts) = app.data["accounts"].as_object_mut() {
         accounts.insert(uuid.clone(), account);
         app.selected = Page::Account(uuid);
@@ -359,6 +367,12 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "employerContribution": 0.0,
             "yearlyReturn": 5.0,
             "taxStatus": "contribute_pretax_untaxed_when_used",
+            "owner": "self",
+            "coverage": "self_only",
+            // replaced with the federal limit for the plan's first year
+            // when the account is added
+            "contributionLimit": 4400.0,
+            "catchUp": 1000.0,
             "notes": null
         }),
         "college" => json!({

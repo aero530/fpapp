@@ -238,7 +238,7 @@ fn tax_rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
                 TAX_MODE_OPTIONS,
                 "settings_tax_mode",
                 "Flat rates — the two rates at the top of this page, applied to every dollar\n\
-                 Federal brackets — the 2025 federal brackets, standard deduction and capital-gains tiers for your filing status, raised with inflation each year. The flat rates are then not used. State tax is not included.",
+                 Federal brackets — brackets, a standard deduction and capital-gains tiers, raised with inflation each year. The published federal figures for your filing status are filled in below and can be changed. The flat rates are then not used. State tax is not included.",
             );
             ui.end_row();
             changed |= widgets::combo_field(
@@ -279,6 +279,222 @@ fn tax_rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
             }
             ui.end_row();
         });
+    if settings["taxMode"].as_str() == Some("brackets") {
+        changed |= tax_table(ui, settings);
+    }
+    changed
+}
+
+/// The brackets, standard deduction and capital-gains tiers bracket mode
+/// uses.  The published federal figures are shown until one is changed;
+/// from then on the plan carries its own table.
+fn tax_table(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
+    let joint = settings["filingStatus"].as_str() == Some("married_joint");
+    let status = if joint {
+        accounts::FilingStatus::MarriedJoint
+    } else {
+        accounts::FilingStatus::Single
+    };
+    let year_start = settings["yearStart"].as_u64().unwrap_or(0) as u32;
+    let federal = accounts::TaxTable::federal(status, year_start);
+    let own = settings["taxTable"].is_object();
+    let mut table = if own {
+        settings["taxTable"].clone()
+    } else {
+        serde_json::to_value(federal).unwrap_or_default()
+    };
+
+    ui.add_space(8.0);
+    ui.strong("Tax Figures");
+    if own {
+        ui.label(format!(
+            "Your own figures, stated for {}. They no longer follow the filing status.",
+            table["year"].as_u64().unwrap_or(0)
+        ));
+        if ui
+            .button(format!("Reset to the federal {} figures", federal.year))
+            .on_hover_text(
+                "Discard your own figures and go back to the published federal ones for the filing status",
+            )
+            .clicked()
+        {
+            settings["taxTable"] = serde_json::Value::Null;
+            return true;
+        }
+    } else {
+        ui.label(format!(
+            "Federal figures for {}, {}. Change any of them to use your own.",
+            federal.year,
+            if joint {
+                "married filing jointly"
+            } else {
+                "single"
+            }
+        ));
+    }
+
+    let mut changed = false;
+    egui::Grid::new("tax_table_grid")
+        .num_columns(2)
+        .spacing([12.0, 5.0])
+        .min_col_width(200.0)
+        .show(ui, |ui| {
+            changed |= widgets::u32_field(
+                ui,
+                "Figures Are For Year:",
+                &mut table,
+                "year",
+                1950..=2200,
+                "The tax year these figures are stated for. Every dollar amount below is raised with inflation from this year (and lowered for earlier years).",
+            );
+            ui.end_row();
+            changed |= widgets::f64_field(
+                ui,
+                "Standard Deduction ($):",
+                &mut table,
+                "standardDeduction",
+                100.0,
+                "Income up to this amount is not taxed",
+            );
+            ui.end_row();
+        });
+    changed |= tax_tiers(
+        ui,
+        &mut table,
+        "brackets",
+        "Income Tax Brackets",
+        "Taxable income (after the standard deduction) is taxed at each rate up to the amount shown.",
+    );
+    changed |= tax_tiers(
+        ui,
+        &mut table,
+        "capitalGains",
+        "Long-Term Capital Gains",
+        "Gains sit on top of other taxable income, which uses up the lower tiers first.",
+    );
+    if changed {
+        settings["taxTable"] = table;
+    }
+    changed
+}
+
+/// Editable rows of (up to, rate) for one schedule of the tax table.  The
+/// last row has no upper limit.
+fn tax_tiers(
+    ui: &mut egui::Ui,
+    table: &mut serde_json::Value,
+    field: &str,
+    title: &str,
+    help: &str,
+) -> bool {
+    let mut rows: Vec<(Option<f64>, f64)> = table[field]
+        .as_array()
+        .map(|tiers| {
+            tiers
+                .iter()
+                .map(|tier| (tier["upTo"].as_f64(), tier["rate"].as_f64().unwrap_or(0.0)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        rows.push((None, 0.0));
+    }
+    let mut changed = false;
+    let mut remove: Option<usize> = None;
+    let mut add = false;
+
+    ui.add_space(6.0);
+    ui.label(title).on_hover_text(help);
+    let count = rows.len();
+    // each threshold is kept between its neighbours, so the tiers stay in order
+    let bounds: Vec<f64> = rows
+        .iter()
+        .map(|(up_to, _)| up_to.unwrap_or(f64::MAX))
+        .collect();
+    egui::Grid::new(format!("tax_tiers_{}", field))
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("Up To ($)");
+            ui.label("Rate (%)");
+            ui.label("");
+            ui.end_row();
+            for (i, (up_to, rate)) in rows.iter_mut().enumerate() {
+                match up_to {
+                    Some(value) if i + 1 < count => {
+                        let low = if i == 0 { 0.0 } else { bounds[i - 1] } + 1.0;
+                        let high = if i + 2 < count {
+                            bounds[i + 1] - 1.0
+                        } else {
+                            f64::MAX
+                        };
+                        if ui
+                            .add(
+                                egui::DragValue::new(value)
+                                    .speed(100.0)
+                                    .range(low..=high.max(low))
+                                    .clamp_existing_to_range(false),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        ui.label("and above");
+                    }
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(rate)
+                            .speed(0.1)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                // the open-ended last tier always stays
+                if i + 1 < count && ui.small_button("−").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if ui.small_button("+ Add tier").clicked() {
+        add = true;
+    }
+
+    if let Some(i) = remove {
+        rows.remove(i);
+        changed = true;
+    }
+    if add {
+        // a new tier just below the open-ended one, at its rate
+        let last = rows.len() - 1;
+        let below = if last == 0 {
+            0.0
+        } else {
+            rows[last - 1].0.unwrap_or(0.0)
+        };
+        let step = if below > 0.0 { below * 0.25 } else { 10_000.0 };
+        rows.insert(last, (Some((below + step).round()), rows[last].1));
+        changed = true;
+    }
+    if changed {
+        let last = rows.len() - 1;
+        table[field] = json!(
+            rows.iter()
+                .enumerate()
+                .map(|(i, (up_to, rate))| {
+                    // only the last tier is open-ended
+                    let up_to = if i == last { None } else { *up_to };
+                    json!({ "upTo": up_to, "rate": rate })
+                })
+                .collect::<Vec<_>>()
+        );
+    }
     changed
 }
 

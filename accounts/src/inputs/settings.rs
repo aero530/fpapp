@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use super::tax::{BRACKET_BASE_YEAR, FilingStatus, TaxMode, bracket_tax};
+use super::tax::{FilingStatus, TaxMode, TaxTable, bracket_tax};
 use crate::Error;
 
 /// Generic span (something that has a min and max value)
@@ -180,6 +180,11 @@ pub struct Settings {
     /// Filing status used by the brackets
     #[serde(default)]
     pub filing_status: FilingStatus,
+    /// Your own brackets, standard deduction and capital-gains tiers for
+    /// bracket mode.  None uses the published federal figures for the
+    /// filing status and the plan's first year.
+    #[serde(default)]
+    pub tax_table: Option<TaxTable>,
     /// Age-based account rules
     #[serde(default)]
     pub rules: AccountRules,
@@ -267,13 +272,23 @@ impl Settings {
                 ordinary.max(0_f64) * (self.tax_income / 100_f64)
                     + capital_gains.max(0_f64) * (self.tax_capital_gains / 100_f64)
             }
-            TaxMode::Brackets => bracket_tax(
-                self.filing_status,
-                self.index_from(BRACKET_BASE_YEAR, year),
-                ordinary,
-                capital_gains,
-            ),
+            TaxMode::Brackets => {
+                let table = self.tax_table();
+                bracket_tax(
+                    table,
+                    self.index_from(table.year, year),
+                    ordinary,
+                    capital_gains,
+                )
+            }
         }
+    }
+    /// The figures bracket mode uses: the plan's own, or the published
+    /// federal ones for the filing status and the plan's first year
+    pub fn tax_table(&self) -> &TaxTable {
+        self.tax_table
+            .as_ref()
+            .unwrap_or_else(|| TaxTable::federal(self.filing_status, self.year_start()))
     }
     /// Growth factor of an inflation-indexed amount stated for `base_year`
     /// by `year` (below one for earlier years)
@@ -390,6 +405,11 @@ impl Settings {
                 "Social Security benefit cut must be between 0 and 100 percent (got {})",
                 self.ssa.benefit_cut_percent
             )));
+        }
+        if let Some(table) = &self.tax_table {
+            table
+                .validate()
+                .map_err(|problem| Error::config(format!("tax table: {problem}")))?;
         }
         if self.wage_growth() <= -1.0 {
             return Err(Error::config(format!(
@@ -531,6 +551,42 @@ mod tests {
         let extra = settings.income_tax(2025, 50000.0 + gross, 0.0)
             - settings.income_tax(2025, 50000.0, 0.0);
         assert!((gross - extra - 10000.0).abs() < 0.05, "{gross}");
+    }
+
+    #[test]
+    fn a_tax_table_in_the_plan_replaces_the_federal_one() {
+        use super::super::tax::TaxBracket;
+        use super::{FilingStatus, TaxMode, TaxTable};
+        let mut settings = test_settings_values();
+        settings.tax_mode = TaxMode::Brackets;
+        // with none, the federal table for the status and the first year
+        // (the test plan starts in 2000, before the first published year)
+        assert_eq!(
+            settings.tax_table(),
+            TaxTable::federal(FilingStatus::Single, 2025)
+        );
+
+        // a flat 10% above a 10,000 deduction, stated for 2010
+        settings.tax_table = Some(TaxTable {
+            year: 2010,
+            standard_deduction: 10_000.0,
+            brackets: vec![TaxBracket {
+                up_to: None,
+                rate: 10.0,
+            }],
+            capital_gains: vec![TaxBracket {
+                up_to: None,
+                rate: 5.0,
+            }],
+        });
+        settings.validate().unwrap();
+        assert!((settings.income_tax(2010, 60_000.0, 20_000.0) - 6_000.0).abs() < 0.01);
+        // a year later the deduction has grown by the 5% test inflation
+        assert!((settings.income_tax(2011, 60_000.0, 0.0) - 4_950.0).abs() < 0.01);
+
+        // a table that makes no sense stops the plan
+        settings.tax_table.as_mut().unwrap().brackets.clear();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

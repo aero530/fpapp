@@ -274,6 +274,8 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Estimate Social Security benefits from earnings (or enter your own figure, or switch the benefit off)
 - Saved plans list every setting, including ones left at their default
 - Chart axes show dollar amounts with thousands separators
+- Tax brackets, standard deduction and capital-gains tiers are editable in Settings, starting from the published federal figures (2025-2027)
+- HSA accounts choose self-only or family cover and start at the federal contribution limit
 - Add a spouse / partner, federal tax brackets by filing status, contribution limits, required minimum distributions, the early-withdrawal penalty and Roth conversions
 - Add education expenses paid from college accounts, one-off events, net worth and CSV export
 - Add a plan-health summary, a today's-dollars view, Monte Carlo analysis and plan comparison to the dashboard

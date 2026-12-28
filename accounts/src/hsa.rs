@@ -6,6 +6,24 @@ use crate::inputs::fixed_with_inflation;
 
 use super::*;
 
+/// Who the health plan behind an HSA covers: sets the federal limit
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HsaCoverage {
+    #[default]
+    SelfOnly,
+    Family,
+}
+
+/// The federal contribution limit for that cover in `year`, and the
+/// catch-up allowance from age 55
+pub fn federal_hsa_limit(coverage: HsaCoverage, year: u32) -> (f64, f64) {
+    (
+        rules::hsa_limit(coverage == HsaCoverage::Family, year),
+        rules::HSA_CATCH_UP,
+    )
+}
+
 /// Health Savings Account
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +55,10 @@ pub struct Hsa {
     /// Whose account this is: sets the age used for the catch-up allowance
     #[serde(default)]
     owner: Owner,
+    /// Self-only or family cover.  The limit below is what is applied; this
+    /// records which federal limit it is meant to follow.
+    #[serde(default)]
+    coverage: HsaCoverage,
     /// Yearly limit on contributions, yours and your employer's together
     /// [in today's dollars]
     #[serde(default)]
@@ -81,6 +103,19 @@ impl Account for Hsa {
         require_non_negative(self.employer_contribution, "employer contribution")?;
         if let Some(limit) = self.contribution_limit {
             require_non_negative(limit, "contribution limit")?;
+            let (federal, _) = federal_hsa_limit(self.coverage, settings.year_start());
+            if limit > federal + 0.5 {
+                log::warn!(
+                    "HSA account '{}' has a contribution limit of ${:.0}, above the federal limit of ${:.0} for {} cover",
+                    self.name,
+                    limit,
+                    federal,
+                    match self.coverage {
+                        HsaCoverage::SelfOnly => "self-only",
+                        HsaCoverage::Family => "family",
+                    }
+                );
+            }
         }
         if let Some(catch_up) = self.catch_up {
             require_non_negative(catch_up, "catch-up contribution")?;
@@ -243,6 +278,7 @@ mod tests {
             yearly_return: PercentInput::ConstantFloat(0.0),
             tax_status: TaxStatus::ContributePretaxUntaxedWhenUsed,
             owner: Owner::Primary,
+            coverage: HsaCoverage::SelfOnly,
             contribution_limit: None,
             catch_up: None,
             notes: None,
@@ -356,5 +392,42 @@ mod tests {
         totals.add_year(2035, false).unwrap();
         let impact = account.simulate(2035, &totals, &settings, None).unwrap();
         assert_approx_eq!(f64, impact.expense, 500.0);
+    }
+
+    #[test]
+    fn federal_limits_follow_the_cover_and_the_year() {
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::SelfOnly, 2025),
+            (4300.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::Family, 2025),
+            (8550.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::SelfOnly, 2026),
+            (4400.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::Family, 2026),
+            (8750.0, 1000.0)
+        );
+        // outside the table: the nearest year
+        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2000).0, 8550.0);
+        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2040).0, 8750.0);
+    }
+
+    #[test]
+    fn older_files_default_to_self_only_cover() {
+        let account: Hsa = serde_json::from_str(
+            r#"{"name": "HSA", "table": {}, "startIn": 2000, "endIn": 2010,
+                "startOut": 2000, "endOut": 2020, "contributionValue": 100.0,
+                "contributionType": "fixed", "employerContribution": 0.0,
+                "yearlyReturn": 0.0,
+                "taxStatus": "contribute_pretax_untaxed_when_used", "notes": null}"#,
+        )
+        .unwrap();
+        assert_eq!(account.coverage, HsaCoverage::SelfOnly);
+        assert_eq!(account.contribution_limit, None);
     }
 }

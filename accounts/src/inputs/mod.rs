@@ -68,6 +68,7 @@ pub mod test_fixtures {
             spouse: None,
             tax_mode: Default::default(),
             filing_status: Default::default(),
+            tax_table: None,
             rules: Default::default(),
             monte_carlo: Default::default(),
             return_shocks: Default::default(),

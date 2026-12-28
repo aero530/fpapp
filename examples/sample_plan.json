@@ -34,6 +34,7 @@
     },
     "taxMode": "flat",
     "filingStatus": "married_joint",
+    "taxTable": null,
     "rules": {
       "rmd": false,
       "earlyWithdrawalPenalty": false
@@ -197,8 +198,9 @@
       "taxStatus": "contribute_pretax_untaxed_when_used",
       "notes": "Withdrawals driven automatically by healthcare expense accounts",
       "owner": "self",
-      "contributionLimit": null,
-      "catchUp": null
+      "coverage": "family",
+      "contributionLimit": 8550.0,
+      "catchUp": 1000.0
     },
     "a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7": {
       "type": "college",

@@ -15,7 +15,7 @@ use inputs::{
     Settings, TaxStatus, WithdrawalOptions, YearEvalType, YearInput,
 };
 // re-exported for use outside this lib
-pub use inputs::{FilingStatus, TaxMode, UserData};
+pub use inputs::{FilingStatus, TaxBracket, TaxMode, TaxTable, UserData};
 
 mod simulation;
 use simulation::{LoanTables, SavingsTables, SingleTable, YearRange, YearlyImpact};
@@ -38,6 +38,7 @@ use expense::Expense;
 
 mod hsa;
 use hsa::Hsa;
+pub use hsa::{HsaCoverage, federal_hsa_limit};
 
 mod income;
 use income::Income;

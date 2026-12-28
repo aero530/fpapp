@@ -122,8 +122,9 @@ If cash goes negative in any year, or savings run out, a warning naming the year
 
 | Field | Description |
 |---|---|
-| **Work Out Tax Using** | *Flat rates* applies the two rates at the top of the page to every dollar. *Federal brackets* uses the 2025 federal brackets, standard deduction and long-term capital-gains tiers for your filing status, raised with inflation each year; the flat rates are then ignored. State tax is not included in either. |
-| **Filing Status** | *Single* or *Married filing jointly*. Sets the brackets and the standard deduction. |
+| **Work Out Tax Using** | *Flat rates* applies the two rates at the top of the page to every dollar. *Federal brackets* uses brackets, a standard deduction and long-term capital-gains tiers, raised with inflation each year; the flat rates are then ignored. State tax is not included in either. |
+| **Filing Status** | *Single* or *Married filing jointly*. Sets the federal figures filled in under **Tax Figures**. |
+| **Tax Figures** | Shown with *Federal brackets*. The standard deduction, each income tax bracket (the income it runs up to, and its rate) and the capital-gains tiers, all editable. They start as the published federal figures for your filing status and the plan's first year — 2025, 2026 and 2027 are built in, and the page says which year is shown. Change any figure and the plan keeps your own table from then on (it no longer follows the filing status); **Reset to the federal figures** goes back. **Figures Are For Year** is the year the amounts are stated for: they are raised with inflation from that year. Tiers can be added and removed; the last one has no upper limit. |
 | **Use Social Security thresholds for this status** | Sets the two SSA breakpoints above to the federal figures for the filing status ($25,000 / $34,000 single, $32,000 / $44,000 joint). |
 
 ### Spouse / Partner
@@ -324,7 +325,8 @@ Funds contributed pre-tax and used to pay healthcare expenses tax-free. HSA acco
 | **Contribution Type** | Fixed Amount, % of Income, or Fixed + Inflation. |
 | **Contribution Value** | Your annual contribution in today's dollars. |
 | **Employer Contribution ($)** | Employer's annual contribution. It is raised with inflation when the Contribution Type is *Fixed + Inflation*, and stays level otherwise. |
-| **Apply a yearly contribution limit** | Caps your contribution and your employer's together at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 55. The 2025 figures are $4,300 (self-only cover) or $8,550 (family), plus $1,000. |
+| **Coverage** | *Self-only* or *Family*: who the health plan covers. Choosing one fills **Contribution Limit ($)** with the federal limit for that cover. |
+| **Apply a yearly contribution limit** | Caps your contribution and your employer's together at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 55. On by default for a new account, at the federal limit for the plan's first year: $4,300 self-only or $8,550 family in 2025, $4,400 or $8,750 in 2026, plus $1,000 catch-up. Both are in today's dollars and rise with inflation. The limit can be changed; **Use the federal limit** puts it back. |
 | **Yearly Return (%)** | Investment return on the HSA balance. |
 | **Tax Status** | Fixed to *Tax-Free (HSA)* — pre-tax contributions (a deduction), tax-free withdrawals for healthcare. |
 | **Notes** | Free text for your own reference. |
@@ -491,7 +493,7 @@ Each account's own chart is shown at the bottom of its form page under **Project
 
 The simulator favors clarity over tax-code fidelity. Keep these simplifications in mind when comparing its output against other tools:
 
-- **Tax.** Either two flat rates, or the 2025 federal brackets, standard deduction and capital-gains tiers indexed by your inflation rate. Neither includes state tax, payroll (FICA) tax, itemised deductions, credits, or the higher standard deduction for those over 65. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
+- **Tax.** Either two flat rates, or brackets, a standard deduction and capital-gains tiers (the published federal figures unless you enter your own) indexed by your inflation rate. Neither includes state tax, payroll (FICA) tax, itemised deductions, credits, or the higher standard deduction for those over 65. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
 - **Social Security.** The full-retirement-age benefit is either what you enter or an estimate from earnings; the estimate assumes pay tracked the average wage in unrecorded past years, projects the wage index at inflation plus real wage growth, and does not check the 40-credit eligibility rule. Claiming adjustments use whole years of age. Spousal and survivor benefits are simplified to "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
 - **Required distributions and penalties.** Required minimum distributions use the Uniform Lifetime Table for every owner. The early-withdrawal penalty applies to scheduled withdrawals only — money pulled from a retirement account by *Cover cash shortfalls from savings* is not penalised — and uses age 60 for 59½.
 - **Contribution limits** are the figures you enter, raised by your inflation rate rather than by the IRS's own rounding rules.

@@ -18,6 +18,25 @@ pub const EARLY_WITHDRAWAL_PENALTY: f64 = 0.10;
 pub const RETIREMENT_CATCH_UP_AGE: u32 = 50;
 /// Age from which catch-up contributions to an HSA are allowed
 pub const HSA_CATCH_UP_AGE: u32 = 55;
+/// Extra HSA contribution allowed from that age (fixed in law, not indexed)
+pub const HSA_CATCH_UP: f64 = 1000.0;
+/// Federal HSA contribution limits by year: (year, self-only, family).
+/// Add a row when the IRS publishes a new year's figures.
+const HSA_LIMITS: [(u32, f64, f64); 2] = [(2025, 4300.0, 8550.0), (2026, 4400.0, 8750.0)];
+
+/// The federal HSA contribution limit for `year`, for self-only or family
+/// cover.  Years outside the table use its nearest year: the limit is
+/// entered in today's dollars and raised with inflation from there.
+pub fn hsa_limit(family: bool, year: u32) -> f64 {
+    let (first, last) = (HSA_LIMITS[0].0, HSA_LIMITS[HSA_LIMITS.len() - 1].0);
+    let year = year.clamp(first, last);
+    let (_, self_only, with_family) = HSA_LIMITS
+        .iter()
+        .find(|(table_year, _, _)| *table_year == year)
+        .copied()
+        .unwrap_or(HSA_LIMITS[HSA_LIMITS.len() - 1]);
+    if family { with_family } else { self_only }
+}
 
 /// The share of the full-retirement-age benefit paid when a worker claims at
 /// `claim_age`, given their full retirement age.
