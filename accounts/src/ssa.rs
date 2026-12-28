@@ -44,6 +44,11 @@ pub struct SsaEstimate {
     /// Yearly benefit at full retirement age in today's (year_start)
     /// dollars: the figure that stands in for `base`
     pub annual_benefit_today: f64,
+    /// The same benefit in today's buying power: the age-62 figure with
+    /// inflation, not the cost-of-living adjustment, taken out.  This is
+    /// the figure to show; it equals `annual_benefit_today` whenever the
+    /// adjustment is inflation, and does not move when the adjustment does.
+    pub annual_benefit_real: f64,
     /// Monthly benefit at full retirement age, in the dollars of the year
     /// the owner turns 62
     pub monthly_at_62: f64,
@@ -127,6 +132,10 @@ pub struct Ssa {
     /// retirement age (the retirement earnings test)
     #[serde(default)]
     income_link: Option<String>,
+    /// For an estimate: the income accounts whose pay counts toward this
+    /// benefit.  None means every income account with the same owner.
+    #[serde(default)]
+    earnings_accounts: Option<Vec<String>>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -367,6 +376,9 @@ impl Account for Ssa {
     fn owner(&self) -> Owner {
         self.owner
     }
+    fn earnings_accounts(&self) -> Option<&[String]> {
+        self.earnings_accounts.as_deref()
+    }
     fn wants_earnings_record(&self) -> bool {
         self.benefit_source == BenefitSource::Estimate
     }
@@ -429,6 +441,15 @@ impl Account for Ssa {
         let cola = self.cola.value(settings) / 100_f64;
         let years = settings.year_start() as f64 - insurance.eligibility_year as f64;
         estimate.annual_benefit_today = insurance.monthly * 12_f64 * f64::powf(1_f64 + cola, years);
+        // For showing: someone not yet 62 has the age-62 figure deflated by
+        // inflation.  Someone past 62 has already had the adjustments, so
+        // what they receive now is in today's dollars as it stands.
+        estimate.annual_benefit_real = if years < 0_f64 {
+            let inflation = settings.inflation_base / 100_f64;
+            insurance.monthly * 12_f64 * f64::powf(1_f64 + inflation, years)
+        } else {
+            estimate.annual_benefit_today
+        };
         estimate.monthly_at_62 = insurance.monthly;
         estimate.aime = insurance.aime;
         estimate.eligibility_year = insurance.eligibility_year;
@@ -439,7 +460,7 @@ impl Account for Ssa {
             .effective_claim_age(settings)
             .unwrap_or(self.full_retirement_age.round() as u32);
         estimate.claim_factor = self.own_factor(settings);
-        let monthly_today = estimate.annual_benefit_today / 12_f64;
+        let monthly_today = estimate.annual_benefit_real / 12_f64;
         estimate.monthly_by_claim_age = (rules::SSA_EARLIEST_CLAIM_AGE..=70)
             .map(|age| {
                 let factor = rules::claiming_factor(age as f64, self.full_retirement_age);
@@ -524,6 +545,7 @@ mod tests {
             full_retirement_age: 67.0,
             spouse_link: None,
             income_link: None,
+            earnings_accounts: None,
             notes: None,
             analysis: SingleTable::default(),
             dates: Dates::default(),
@@ -653,7 +675,7 @@ mod tests {
         assert_eq!(estimate.claim_factor, 1.0);
         let by_age = &estimate.monthly_by_claim_age;
         assert_eq!(by_age.len(), 9);
-        let full = estimate.annual_benefit_today / 12.0;
+        let full = estimate.annual_benefit_real / 12.0;
         assert_approx_eq!(f64, by_age[0].1, full * 0.7, epsilon = 1e-6);
         assert_approx_eq!(f64, by_age[5].1, full, epsilon = 1e-6);
         assert_approx_eq!(f64, by_age[8].1, full * 1.24, epsilon = 1e-6);
@@ -666,6 +688,56 @@ mod tests {
         assert!(
             estimate.annual_benefit_today <= plain.ssa_estimate().unwrap().annual_benefit_today
         );
+    }
+
+    #[test]
+    fn cost_of_living_adjustment_does_not_move_the_figure_shown() {
+        let settings = test_settings_values();
+        let (mut indexed, plan) = estimating(40000.0);
+        indexed.init(None, &settings).unwrap();
+        indexed.set_earnings_record(plan.clone(), &settings);
+        let indexed = indexed.ssa_estimate().unwrap();
+        // with the adjustment at inflation the two figures are one
+        assert_approx_eq!(
+            f64,
+            indexed.annual_benefit_real,
+            indexed.annual_benefit_today,
+            epsilon = 1e-6
+        );
+
+        let (mut flat, _) = estimating(40000.0);
+        flat.cola = PercentInput::ConstantFloat(0.0);
+        flat.init(None, &settings).unwrap();
+        flat.set_earnings_record(plan, &settings);
+        let shown = flat.ssa_estimate().unwrap();
+        // the benefit at 62 and its buying power today are unchanged...
+        assert_eq!(shown.monthly_at_62, indexed.monthly_at_62);
+        assert_approx_eq!(
+            f64,
+            shown.annual_benefit_real,
+            indexed.annual_benefit_real,
+            epsilon = 1e-6
+        );
+        assert_approx_eq!(
+            f64,
+            shown.monthly_by_claim_age[5].1,
+            indexed.annual_benefit_real / 12.0,
+            epsilon = 1e-6
+        );
+        // ...while the figure the plan grows by the adjustment is the age-62
+        // amount itself, since no adjustment is applied on the way there
+        assert_approx_eq!(
+            f64,
+            shown.annual_benefit_today,
+            shown.monthly_at_62 * 12.0,
+            epsilon = 1e-6
+        );
+        // so the first payment at 67 is the age-62 amount, as it should be
+        let paid = flat
+            .simulate(2047, &YearlyTotals::new(), &settings, None)
+            .unwrap()
+            .ssa_benefit;
+        assert_approx_eq!(f64, paid, shown.monthly_at_62 * 12.0, epsilon = 0.01);
     }
 
     #[test]

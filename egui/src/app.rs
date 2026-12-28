@@ -378,6 +378,10 @@ impl eframe::App for FpApp {
                         if acct["spouseLink"].as_str() == Some(pending_uuid.as_str()) {
                             acct["spouseLink"] = Value::Null;
                         }
+                        // a Social Security estimate no longer counts it
+                        if let Some(counted) = acct["earningsAccounts"].as_array_mut() {
+                            counted.retain(|uuid| uuid.as_str() != Some(pending_uuid.as_str()));
+                        }
                         // a conversion into the deleted account has nowhere to go
                         if acct["conversion"]["to"].as_str() == Some(pending_uuid.as_str()) {
                             acct["conversion"] = Value::Null;

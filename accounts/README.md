@@ -117,7 +117,7 @@ or taxable percentages.
 
 1. **Determine simulation order** — build a UUID list by iterating the fixed `AccountType::order()` sequence, sorted by account name within each type.
 2. **Call `account.init()` for each account** — resolves linked-account dates, seeds internal tables from historical user data, and validates configuration.
-3. **Earnings records** — each Social Security account that estimates its benefit (`wants_earnings_record`) is given the sum of its owner's Income accounts by year (`earnings_in`) and computes its `SsaEstimate`. `accounts::ssa_estimates(&data)` runs the plan this far and returns the estimates by uuid.
+3. **Earnings records** — each Social Security account that estimates its benefit (`wants_earnings_record`) is given the sum by year of the Income accounts listed in its `earningsAccounts`, or of its owner's Income accounts when that is null, (`earnings_in`) and computes its `SsaEstimate`. `accounts::ssa_estimates(&data)` runs the plan this far and returns the estimates by uuid.
 4. **Link spouses** — each Social Security account with a `spouseLink` is handed the other account's `SsaSummary`.
 5. **Validate cross-account settings** — the cash sweep target and every conversion target must exist and be the right type.
 

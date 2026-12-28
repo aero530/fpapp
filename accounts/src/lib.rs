@@ -139,6 +139,12 @@ pub trait Account: std::fmt::Debug {
         None
     }
 
+    /// For a Social Security account: the income accounts chosen to count
+    /// toward its estimate, or None to use every income account of its owner
+    fn earnings_accounts(&self) -> Option<&[String]> {
+        None
+    }
+
     /// True for a Social Security account that estimates its benefit from
     /// its owner's earnings and so needs `set_earnings_record` called
     fn wants_earnings_record(&self) -> bool {
@@ -358,6 +364,9 @@ impl Account for SimAccount {
     }
     fn earnings_in(&self, year: u32, settings: &Settings) -> Option<f64> {
         delegate!(self, a => a.earnings_in(year, settings))
+    }
+    fn earnings_accounts(&self) -> Option<&[String]> {
+        delegate!(self, a => a.earnings_accounts())
     }
     fn wants_earnings_record(&self) -> bool {
         delegate!(self, a => a.wants_earnings_record())

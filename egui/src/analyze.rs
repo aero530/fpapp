@@ -124,6 +124,41 @@ mod tests {
     }
 
     #[test]
+    fn an_estimate_counts_only_the_income_accounts_chosen() {
+        const ALEX_SSA: &str = "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3";
+        const JORDAN_SSA: &str = "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5";
+        const ALEX_PAY: &str = "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1";
+        const JORDAN_PAY: &str = "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2";
+        let automatic = ssa_estimates(&sample());
+
+        // naming the owner's own account changes nothing
+        let mut plan = sample();
+        plan["accounts"][ALEX_SSA]["earningsAccounts"] = json!([ALEX_PAY]);
+        assert_eq!(ssa_estimates(&plan)[ALEX_SSA], automatic[ALEX_SSA]);
+
+        // both salaries: more counted, so a larger benefit; Jordan's own
+        // estimate is untouched
+        plan["accounts"][ALEX_SSA]["earningsAccounts"] = json!([ALEX_PAY, JORDAN_PAY]);
+        let both = ssa_estimates(&plan);
+        assert!(both[ALEX_SSA].annual_benefit_today > automatic[ALEX_SSA].annual_benefit_today);
+        assert_eq!(both[JORDAN_SSA], automatic[JORDAN_SSA]);
+
+        // none: only the two years on the earnings record are left
+        plan["accounts"][ALEX_SSA]["earningsAccounts"] = json!([]);
+        let none = ssa_estimates(&plan);
+        assert_eq!(none[ALEX_SSA].plan_years, 0);
+        assert_eq!(none[ALEX_SSA].recorded_years, 2);
+
+        // an account that is not an income account is an error, not a guess
+        plan["accounts"][ALEX_SSA]["earningsAccounts"] = json!([JORDAN_SSA]);
+        assert!(
+            run_analysis(&plan)
+                .unwrap_err()
+                .contains("not an income account")
+        );
+    }
+
+    #[test]
     fn the_sample_plan_estimates_both_benefits() {
         let estimates = ssa_estimates(&sample());
         assert_eq!(estimates.len(), 2);

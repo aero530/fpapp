@@ -2,7 +2,7 @@ use eframe::egui;
 use serde_json::{Value, json};
 
 use super::common::owner_row;
-use super::{account_link_combo, form_grid};
+use super::{account_link_combo, accounts_of_type, form_grid};
 use crate::app::FpApp;
 use crate::widgets;
 
@@ -80,8 +80,8 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
                     ui.vertical(|ui| {
                         ui.strong(format!(
                             "{} a year ({} a month) at full retirement age",
-                            widgets::fmt_dollars(estimate.annual_benefit_today),
-                            widgets::fmt_dollars(estimate.annual_benefit_today / 12.0),
+                            widgets::fmt_dollars(estimate.annual_benefit_real),
+                            widgets::fmt_dollars(estimate.annual_benefit_real / 12.0),
                         ));
                         ui.label(format!(
                             "From {} years of earnings: {} recorded below, {} from income accounts, {} assumed.",
@@ -90,10 +90,23 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
                             estimate.plan_years,
                             estimate.assumed_years,
                         ));
+                        // An entered benefit grows by the cost-of-living
+                        // adjustment, so when that is not inflation the
+                        // figure that reproduces this estimate is different
+                        let differs = (estimate.annual_benefit_today
+                            - estimate.annual_benefit_real)
+                            .abs()
+                            >= 1.0;
+                        if differs {
+                            ui.label(format!(
+                                "The cost-of-living adjustment is not the inflation rate, so as an entered benefit this is {}: the amount that grows by the adjustment into the same payments.",
+                                widgets::fmt_dollars(estimate.annual_benefit_today),
+                            ));
+                        }
                         if ui
                             .button("Use this as my own figure")
                             .on_hover_text(
-                                "Copy the estimate into the benefit field and switch to entering it yourself, so you can adjust it",
+                                "Copy the estimate into the benefit field and switch to entering it yourself, so you can adjust it. The payments in the plan stay the same.",
                             )
                             .clicked()
                         {
@@ -255,6 +268,10 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
     if estimated {
         ui.add_space(8.0);
         ui.separator();
+        c |= earnings_accounts(ui, a, app);
+
+        ui.add_space(8.0);
+        ui.separator();
         ui.label("Earnings Record (optional):").on_hover_text(
             "Past earnings by year: the \"taxed Social Security earnings\" column of your Social Security statement (ssa.gov/myaccount). A year entered here is used in place of the plan's income accounts and of the assumed past.",
         );
@@ -274,10 +291,71 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
     c
 }
 
+/// Tick boxes for the income accounts whose pay counts toward the estimate.
+/// Until one is changed the choice is automatic: the owner's income accounts.
+fn earnings_accounts(ui: &mut egui::Ui, a: &mut Value, app: &FpApp) -> bool {
+    let mut changed = false;
+    ui.label("Income Counted Toward This Benefit:").on_hover_text(
+        "The income accounts whose pay goes into the estimate. Tick only this person's own jobs. Left alone, every income account with the same owner counts.",
+    );
+    let incomes = accounts_of_type(app, "income");
+    if incomes.is_empty() {
+        ui.label("There are no income accounts in the plan yet.");
+        return false;
+    }
+    let owner = a["owner"].as_str().unwrap_or("self").to_string();
+    let chosen: Option<Vec<String>> = a["earningsAccounts"].as_array().map(|list| {
+        list.iter()
+            .filter_map(|uuid| uuid.as_str().map(str::to_string))
+            .collect()
+    });
+    let mut ticked: Vec<(String, bool)> = incomes
+        .iter()
+        .map(|(uuid, _)| {
+            let on = match &chosen {
+                Some(chosen) => chosen.contains(uuid),
+                None => {
+                    app.data["accounts"][uuid]["owner"]
+                        .as_str()
+                        .unwrap_or("self")
+                        == owner
+                }
+            };
+            (uuid.clone(), on)
+        })
+        .collect();
+    for ((_, name), (_, on)) in incomes.iter().zip(ticked.iter_mut()) {
+        if ui.checkbox(on, name).changed() {
+            changed = true;
+        }
+    }
+    if changed {
+        let list: Vec<&String> = ticked
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(uuid, _)| uuid)
+            .collect();
+        a["earningsAccounts"] = json!(list);
+    }
+    if chosen.is_some() {
+        if ui
+            .small_button("Choose automatically")
+            .on_hover_text("Go back to counting every income account with the same owner")
+            .clicked()
+        {
+            a["earningsAccounts"] = Value::Null;
+            changed = true;
+        }
+    } else {
+        ui.weak("Chosen automatically from the owner of each income account.");
+    }
+    changed
+}
+
 /// The steps of the benefit formula with this account's numbers in them
 fn working(ui: &mut egui::Ui, e: &accounts::SsaEstimate, uuid: &str) {
     let dollars = widgets::fmt_dollars;
-    let monthly_today = e.annual_benefit_today / 12.0;
+    let monthly_today = e.annual_benefit_real / 12.0;
     let (first, second) = e.bend_points;
     let counted = e.years.iter().filter(|y| y.indexed.counted).count();
     let total: f64 = e
@@ -381,7 +459,7 @@ fn working(ui: &mut egui::Ui, e: &accounts::SsaEstimate, uuid: &str) {
             ui.label(format!(
                 "{} a month, {} a year",
                 dollars(monthly_today),
-                dollars(e.annual_benefit_today)
+                dollars(e.annual_benefit_real)
             ));
             ui.end_row();
         });

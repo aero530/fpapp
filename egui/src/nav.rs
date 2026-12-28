@@ -319,6 +319,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "benefitSource": "estimate",
             "workStartAge": 22,
             "earnings": {},
+            "earningsAccounts": null,
             "claimAge": 67,
             "fullRetirementAge": 67.0,
             "owner": "self",

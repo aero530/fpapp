@@ -247,17 +247,43 @@ fn prepare(data: &mut UserData<SimAccount>, quiet: bool) -> Result<Vec<String>, 
     }
 
     // Give each Social Security account that estimates its benefit its
-    // owner's earnings: the sum of that person's income accounts by year.
+    // earnings by year: the sum of the income accounts chosen on it, or of
+    // every income account with the same owner when none are chosen.
     // This comes before the spouse links, which pass the result on.
     for uuid in &account_order {
         if !data.accounts[uuid].wants_earnings_record() {
             continue;
         }
         let owner = data.accounts[uuid].owner();
+        let chosen: Option<Vec<String>> = data.accounts[uuid]
+            .earnings_accounts()
+            .map(|chosen| chosen.to_vec());
+        if let Some(chosen) = &chosen {
+            for income_uuid in chosen {
+                let is_income = data
+                    .accounts
+                    .get(income_uuid)
+                    .is_some_and(|account| account.type_id() == AccountType::Income);
+                if !is_income {
+                    return Err(Error::config(format!(
+                        "Social Security account '{}' counts earnings from '{}', which is not an income account in this plan",
+                        data.accounts[uuid].name(),
+                        income_uuid
+                    )));
+                }
+            }
+        }
         let mut earnings: BTreeMap<u32, f64> = BTreeMap::new();
         for income_uuid in &account_order {
             let income = &data.accounts[income_uuid];
-            if income.type_id() != AccountType::Income || income.owner() != owner {
+            if income.type_id() != AccountType::Income {
+                continue;
+            }
+            let counts = match &chosen {
+                Some(chosen) => chosen.contains(income_uuid),
+                None => income.owner() == owner,
+            };
+            if !counts {
                 continue;
             }
             for year in EARLIEST_EARNINGS_YEAR..=data.settings.year_end() {

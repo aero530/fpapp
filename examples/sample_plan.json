@@ -84,6 +84,7 @@
         "2021": 84000.0,
         "2022": 88000.0
       },
+      "earningsAccounts": null,
       "base": 24000.0,
       "cola": "inflationBase",
       "startIn": "yearRetire",
@@ -101,6 +102,7 @@
       "benefitSource": "estimate",
       "workStartAge": 22,
       "earnings": {},
+      "earningsAccounts": null,
       "base": 14000.0,
       "cola": "inflationBase",
       "startIn": "spouseRetire",

@@ -217,7 +217,8 @@ Social Security retirement benefits. Add one account per person; the taxable por
 | **Name** | Label shown in the sidebar and charts. |
 | **Owner** | Shown when the plan has a spouse. Sets whose age the claiming age and earnings test use. |
 | **Benefit** | Where the benefit comes from. *Enter it myself*: type in the figure. *Estimate from earnings*: the app works it out (see below). *Off*: plan without this benefit, keeping everything entered. New accounts start as an estimate. |
-| **Estimated Benefit** | Estimate only. The benefit at full retirement age in today's dollars, and how many years of earnings it rests on. **Use this as my own figure** copies it into the benefit field and switches to *Enter it myself*, so you can adjust it. |
+| **Estimated Benefit** | Estimate only. The benefit at full retirement age in today's dollars (inflation taken out, so it does not move when the cost-of-living adjustment is changed), and how many years of earnings it rests on. **Use this as my own figure** copies it into the benefit field and switches to *Enter it myself*, so you can adjust it. |
+| **Income Counted Toward This Benefit** | Estimate only. Tick the income accounts whose pay goes into this person's estimate. Until you change a box the choice is automatic — every income account with the same Owner — and **Choose automatically** returns to that. |
 | **Started Working At Age** | Estimate only. Years from this age up to Year Start with no earnings on record are filled in by assuming the owner earned the same share of the national average wage as they do now. |
 | **Annual Benefit ($/yr)** | Enter-it-myself only. Yearly benefit in today's dollars — twelve times the monthly figure on your Social Security statement. |
 | **Cost-of-Living Adj. (%)** | Yearly increase applied to the benefit from Year Start. Benefits are indexed to inflation, so this is normally `inflationBase`. |
@@ -231,7 +232,7 @@ Social Security retirement benefits. Add one account per person; the taxable por
 
 **Estimating the benefit.** The estimate follows the Social Security formula:
 
-1. Earnings are gathered for each year from the age work started to the year before the benefit begins. A year in the account's **Earnings Record** table is used first; then the owner's Income accounts (their Historical Data for past years, their projection for future ones); then, for past years with nothing recorded, the assumption above.
+1. Earnings are gathered for each year from the age work started to the year before the benefit begins. A year in the account's **Earnings Record** table is used first; then the Income accounts counted toward the benefit (their Historical Data for past years, their projection for future ones); then, for past years with nothing recorded, the assumption above.
 2. Each year is capped at that year's taxable maximum ($176,100 in 2025) and, for years before age 60, indexed to the national average wage in the year the owner turns 60.
 3. The highest 35 years are averaged into a monthly figure (AIME). Fewer than 35 years of work count as zeros.
 4. The benefit formula for the year the owner turns 62 is applied: 90% up to the first bend point, 32% up to the second, 15% above ($1,226 and $7,391 for someone turning 62 in 2025).
@@ -244,6 +245,10 @@ Wage index and taxable-maximum figures are built in up to the last published yea
 **Comparing with your statement.** The figures at ssa.gov are in today's dollars with no future wage growth, and each claiming age shown there assumes you keep earning last year's pay until that age (so its age-70 figure includes three more years of work than its age-67 figure). This estimate uses the plan's raises and Real Wage Growth, and one earnings record for every claiming age. To line them up, enter your earnings record, set Real Wage Growth to 0, and compare the full-retirement-age figure. To plan on the statement's number instead, switch **Benefit** to *Enter it myself*, enter the monthly full-retirement-age figure times twelve, and tick **Claim at a chosen age**.
 
 For the closest match to your statement, copy its "taxed Social Security earnings" column (ssa.gov/myaccount) into the **Earnings Record** table. The estimate does not cover disability, government pensions, or the 40-credit eligibility rule, and it uses your plan's inflation rate in place of future cost-of-living adjustments. To override it, use **Use this as my own figure** or switch to *Enter it myself*.
+
+**Estimate and chart.** The estimate on the form is in today's dollars; the account's chart shows the dollars of each year, so the first bar is the estimate, adjusted for the claiming age, grown to the year the benefit starts. If the cost-of-living adjustment is set to something other than inflation, the form also shows the figure **Use this as my own figure** will copy: the entered benefit that grows by that adjustment into the same payments.
+
+**Where the money goes.** A Social Security account is a stream of income, not a balance: nothing is withdrawn from it. Each year's benefit is paid into cash along with wages, the taxable share is added to the household's taxable income at year end, and whatever is left after expenses and tax is swept to savings like any other surplus. Its chart shows the benefit paid each year.
 
 **Claiming age.** Claiming before full retirement age reduces the benefit by 5/9 of 1% for each of the first 36 months and 5/12 of 1% for each month beyond; waiting adds 2/3 of 1% a month up to age 70. With a full retirement age of 67 that is 70% at 62, 86.7% at 65, 100% at 67 and 124% at 70. To compare claiming ages, save a copy of the plan with a different age and use **Compare With...** on the Dashboard.
 
