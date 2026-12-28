@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use accounts::{PlotDataSet, YearlyTotals};
+use accounts::{MonteCarloResult, PlotDataSet, YearlyTotals};
 use eframe::egui;
 use serde_json::Value;
 
@@ -22,6 +22,13 @@ pub enum PendingAction {
     New,
     Open,
     Quit,
+}
+
+/// Another plan's results, drawn on the dashboard for comparison
+pub struct Comparison {
+    /// File name of the compared plan
+    pub name: String,
+    pub totals: YearlyTotals,
 }
 
 pub struct FpApp {
@@ -45,6 +52,13 @@ pub struct FpApp {
     dirty_since: Option<f64>,
     pub plot_data: HashMap<String, Vec<PlotDataSet>>,
     pub yearly_totals: Option<YearlyTotals>,
+    /// Results of the last variable-return analysis; dropped when the plan
+    /// changes, since they no longer describe it.
+    pub monte_carlo: Option<MonteCarloResult>,
+    /// A second plan to draw alongside this one.
+    pub comparison: Option<Comparison>,
+    /// Show dashboard amounts with inflation taken out.
+    pub real_dollars: bool,
     pub error: Option<String>,
     /// Confirmation of the last file operation, shown in the sidebar when there
     /// is no error to show instead.
@@ -79,6 +93,9 @@ impl FpApp {
             dirty_since: None,
             plot_data: HashMap::new(),
             yearly_totals: None,
+            monte_carlo: None,
+            comparison: None,
+            real_dollars: false,
             error: None,
             status: None,
             warnings: Vec::new(),
@@ -132,6 +149,27 @@ impl FpApp {
                     self.file_name = Some(name);
                     self.error = None;
                 }
+                FileEvent::ComparisonOpened { name, text } => {
+                    let totals = serde_json::from_str::<Value>(&text)
+                        .map_err(|e| format!("Failed to parse file: {}", e))
+                        .and_then(|data| crate::analyze::run_analysis(&data));
+                    // the compared plan's own warnings are not about this plan
+                    self.warning_buffer.clear();
+                    match totals {
+                        Ok((_, totals)) => {
+                            self.status = Some(format!("Comparing with {}", name));
+                            self.comparison = Some(Comparison { name, totals });
+                            self.error = None;
+                        }
+                        Err(e) => {
+                            self.error = Some(format!("Could not compare with {}: {}", name, e));
+                        }
+                    }
+                }
+                FileEvent::Exported { name } => {
+                    self.status = Some(format!("Exported {}", name));
+                    self.error = None;
+                }
                 FileEvent::Failed(message) => {
                     self.error = Some(message);
                 }
@@ -139,9 +177,39 @@ impl FpApp {
         }
     }
 
+    /// Run the variable-return analysis on the plan as it stands.
+    pub fn run_monte_carlo(&mut self) {
+        match crate::analyze::run_monte_carlo(&self.data) {
+            Ok(result) => {
+                self.monte_carlo = Some(result);
+                self.error = None;
+            }
+            Err(e) => {
+                self.monte_carlo = None;
+                self.error = Some(e);
+            }
+        }
+        // per-account warnings repeat for every trial and were already shown
+        // by the ordinary projection
+        self.warning_buffer.clear();
+    }
+
+    /// Offer the year-by-year totals as a CSV file, named after the plan.
+    pub fn export_csv(&mut self) {
+        let Some(totals) = &self.yearly_totals else {
+            return;
+        };
+        let plan_name = self.suggested_file_name();
+        let stem = plan_name.strip_suffix(".json").unwrap_or(&plan_name);
+        self.file_io
+            .export(&format!("{}.csv", stem), totals.to_csv());
+    }
+
     pub fn run_analysis(&mut self) {
         // Capture only the warnings emitted by this run
         self.warning_buffer.clear();
+        // the plan changed, so the last variable-return analysis is stale
+        self.monte_carlo = None;
         match crate::analyze::run_analysis(&self.data) {
             Ok((plot_data, totals)) => {
                 self.plot_data = plot_data;
@@ -302,6 +370,13 @@ impl eframe::App for FpApp {
                         if acct["incomeLink"].as_str() == Some(pending_uuid.as_str()) {
                             acct["incomeLink"] = Value::Null;
                         }
+                        if acct["spouseLink"].as_str() == Some(pending_uuid.as_str()) {
+                            acct["spouseLink"] = Value::Null;
+                        }
+                        // a conversion into the deleted account has nowhere to go
+                        if acct["conversion"]["to"].as_str() == Some(pending_uuid.as_str()) {
+                            acct["conversion"] = Value::Null;
+                        }
                     }
                     // the cash rules may name the deleted account too
                     let cash = &mut self.data["settings"]["cash"];
@@ -449,6 +524,120 @@ mod tests {
                 .as_object()
                 .is_some_and(|accounts| accounts.is_empty())
         );
+    }
+
+    #[test]
+    fn a_comparison_plan_is_analysed_without_replacing_the_open_plan() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+
+        // the same plan with a later retirement
+        let mut other: Value = serde_json::from_str(&sample_plan()).unwrap();
+        other["settings"]["ageRetire"] = serde_json::json!(70);
+        harness.state().file_io.inject(FileEvent::ComparisonOpened {
+            name: String::from("retire_at_70.json"),
+            text: other.to_string(),
+        });
+        harness.run();
+
+        let app = harness.state();
+        assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
+        let comparison = app.comparison.as_ref().expect("no comparison stored");
+        assert_eq!(comparison.name, "retire_at_70.json");
+        // the open plan is untouched: same file, same settings, nothing unsaved
+        assert_eq!(app.suggested_file_name(), "sample_plan.json");
+        assert_eq!(app.data["settings"]["ageRetire"], 65);
+        assert!(!app.modified);
+        // and the two projections really differ
+        let end = app.yearly_totals.as_ref().unwrap().summary();
+        assert_ne!(end.end_net_worth, comparison.totals.summary().end_net_worth);
+    }
+
+    #[test]
+    fn a_broken_comparison_file_is_reported_and_ignored() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::ComparisonOpened {
+            name: String::from("notes.json"),
+            text: String::from("not a plan"),
+        });
+        harness.run();
+        let app = harness.state();
+        assert!(app.comparison.is_none());
+        assert!(
+            app.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("notes.json")
+        );
+    }
+
+    #[test]
+    fn monte_carlo_results_are_dropped_when_the_plan_changes() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+        harness.state_mut().data["settings"]["monteCarlo"] =
+            serde_json::json!({ "trials": 20, "volatilityRatio": 2.0 });
+        harness.state_mut().run_monte_carlo();
+        let result = harness.state().monte_carlo.clone().expect("no result");
+        assert_eq!(result.trials, 20);
+        assert!((0.0..=1.0).contains(&result.success_rate));
+
+        harness.state_mut().data["settings"]["ageRetire"] = serde_json::json!(60);
+        harness.state_mut().dirty = true;
+        harness.run();
+        assert!(harness.state().monte_carlo.is_none());
+    }
+
+    #[test]
+    fn every_page_renders_without_changing_the_plan() {
+        // Draw the settings page and every account's form (all account
+        // types, with a spouse, a claiming age and linked accounts in play).
+        // Merely looking at a page must never edit the plan.
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+        // settings written by an older version gain their defaults on the
+        // settings page; start from a plan that already has them
+        let before = harness.state().data.clone();
+        let uuids: Vec<String> = before["accounts"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        let mut pages = vec![Page::Settings, Page::Dashboard];
+        pages.extend(uuids.into_iter().map(Page::Account));
+        for page in pages {
+            harness.state_mut().selected = page.clone();
+            harness.run();
+            assert!(harness.state().error.is_none(), "{page:?}");
+            assert_eq!(harness.state().data, before, "{page:?} edited the plan");
+            assert!(!harness.state().modified, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn an_export_is_confirmed_in_the_sidebar() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Exported {
+            name: String::from("plan.csv"),
+        });
+        harness.run();
+        assert_eq!(harness.state().status.as_deref(), Some("Exported plan.csv"));
     }
 
     #[test]

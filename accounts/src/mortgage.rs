@@ -144,6 +144,12 @@ impl Account for Mortgage {
     fn get_plot_data(&self) -> Vec<PlotDataSet> {
         self.analysis.get_mortgage_plot_data()
     }
+    fn home_value(&self, year: u32, settings: &Settings) -> Option<f64> {
+        // the home counts from the year the mortgage starts, and stays an
+        // asset after the mortgage is paid off
+        let owned_from = self.dates.year_out?.start;
+        (year >= owned_from && self.home_value > 0_f64).then(|| self.home_value_in(year, settings))
+    }
     fn simulate(
         &mut self,
         year: u32,
@@ -395,5 +401,24 @@ mod tests {
             1000.0 - 550.0,
             epsilon = 1e-6
         );
+    }
+
+    #[test]
+    fn home_counts_as_an_asset_from_the_first_mortgage_year() {
+        let mut account = test_account(1000.0);
+        account.start_out = YearInput::ConstantInt(2005);
+        account.home_appreciation = PercentInput::ConstantFloat(10.0);
+        let settings = level_settings();
+        account.init(None, &settings).unwrap();
+        assert_eq!(account.home_value(2004, &settings), None);
+        // 100000 in year_start (2000) dollars, five years at 10%
+        assert_approx_eq!(
+            f64,
+            account.home_value(2005, &settings).unwrap(),
+            161051.0,
+            epsilon = 1e-6
+        );
+        // still owned long after the mortgage ends
+        assert!(account.home_value(2060, &settings).unwrap() > 161051.0);
     }
 }

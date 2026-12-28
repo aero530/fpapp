@@ -27,6 +27,9 @@ pub struct Expense {
     /// This expense account is for healthcare costs.  If so it will pull first from HSA accounts.
     #[serde(default)] // default bool is false
     is_healthcare: bool,
+    /// This expense is an education cost.  College accounts pay it first.
+    #[serde(default)]
+    is_education: bool,
     /// When false, this expense is not scaled by the retirement cost-of-living factor.
     /// Use this for fixed obligations (loan payments, insurance premiums) that do not
     /// change with retirement lifestyle. Defaults to true.
@@ -64,7 +67,12 @@ impl Account for Expense {
         // flow into totals.healthcare_expense, which the HSA account rejects
         // as an internal invariant violation (see hsa.rs) rather than a
         // config error, so reject it here instead where the message is clear.
-        if self.is_healthcare {
+        if self.is_healthcare && self.is_education {
+            return Err(Error::config(
+                "an expense can be healthcare or education, not both",
+            ));
+        }
+        if self.is_healthcare || self.is_education {
             self.table.validate_non_negative()?;
         }
         // Seed the analysis with historical expense values so recorded actuals
@@ -134,18 +142,28 @@ impl Account for Expense {
             self.analysis.value.update(year, result.expense);
         }
 
-        match self.is_healthcare {
-            true => Ok(YearlyImpact {
-                healthcare_expense: result.expense, // positive is outstanding (unpaid) expenses
+        // Healthcare and education costs are recorded as outstanding
+        // (positive) so HSA and college accounts can pay them first; whatever
+        // is left is paid from cash at year-end.
+        Ok(if self.is_healthcare {
+            YearlyImpact {
+                healthcare_expense: result.expense,
                 col: result.expense,
                 ..Default::default()
-            }),
-            false => Ok(YearlyImpact {
+            }
+        } else if self.is_education {
+            YearlyImpact {
+                education_expense: result.expense,
+                col: result.expense,
+                ..Default::default()
+            }
+        } else {
+            YearlyImpact {
                 expense: result.expense,
                 col: result.expense,
                 ..Default::default()
-            }),
-        }
+            }
+        })
     }
 }
 
@@ -164,6 +182,7 @@ mod tests {
             expense_type: ExpenseOptions::Fixed,
             expense_value: 500_f64,
             is_healthcare: false,
+            is_education: false,
             scales_with_col: true,
             notes: None,
             analysis: SingleTable::default(),
@@ -251,5 +270,27 @@ mod tests {
         let settings = test_settings_values();
         let err = account.init(None, &settings).unwrap_err();
         assert!(err.to_string().contains("2010"), "{err}");
+    }
+
+    #[test]
+    fn education_expense_is_recorded_as_outstanding() {
+        let mut account = test_account(Table::default());
+        account.is_education = true;
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let impact = account
+            .simulate(2000, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_approx_eq!(f64, impact.education_expense, 500.0);
+        assert_approx_eq!(f64, impact.expense, 0.0);
+        assert_approx_eq!(f64, impact.col, 500.0);
+    }
+
+    #[test]
+    fn expense_cannot_be_both_healthcare_and_education() {
+        let mut account = test_account(Table::default());
+        account.is_education = true;
+        account.is_healthcare = true;
+        assert!(account.init(None, &test_settings_values()).is_err());
     }
 }

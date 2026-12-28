@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeMap;
+
+use super::tax::{BRACKET_BASE_YEAR, FilingStatus, TaxMode, bracket_tax};
 use crate::Error;
 
 /// Generic span (something that has a min and max value)
@@ -21,6 +24,13 @@ pub struct SsaSettings {
     pub breakpoints: Span<f64>,
     /// taxable_income_percentage
     pub taxable_income_percentage: Span<f64>,
+    /// First year of an across-the-board benefit cut (a what-if for the
+    /// trust-fund shortfall).  None means benefits are paid in full.
+    #[serde(default)]
+    pub benefit_cut_year: Option<u32>,
+    /// Size of that cut as a percent of the benefit
+    #[serde(default)]
+    pub benefit_cut_percent: f64,
 }
 
 impl SsaSettings {
@@ -53,6 +63,60 @@ impl SsaSettings {
         } else {
             (pct_high * (provisional - high) + (pct_low * (high - low)).min(pct_low * benefits))
                 .min(pct_high * benefits)
+        }
+    }
+}
+
+/// A second member of the household
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    /// Year they were born in
+    pub year_born: u32,
+    /// Age they plan to retire at
+    pub age_retire: u32,
+    /// How long they plan to live
+    pub age_die: u32,
+}
+
+/// Which member of the household an account belongs to
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+pub enum Owner {
+    /// The person described by the main settings
+    #[default]
+    #[serde(rename = "self")]
+    Primary,
+    /// The spouse / partner, when one is configured
+    #[serde(rename = "spouse")]
+    Spouse,
+}
+
+/// Age-based account rules that can be switched on
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccountRules {
+    /// Force required minimum distributions from Traditional retirement accounts
+    pub rmd: bool,
+    /// Charge 10% on withdrawals from Traditional retirement accounts before 59½
+    pub early_withdrawal_penalty: bool,
+}
+
+/// Settings for the variable-return (Monte Carlo) analysis
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MonteCarloSettings {
+    /// Number of randomised runs
+    pub trials: u32,
+    /// Yearly volatility of each account as a multiple of its expected
+    /// return: 2 gives a 7% account a 14% standard deviation and a 2% account 4%
+    pub volatility_ratio: f64,
+}
+
+impl Default for MonteCarloSettings {
+    fn default() -> Self {
+        MonteCarloSettings {
+            trials: 500,
+            volatility_ratio: 2.0,
         }
     }
 }
@@ -98,6 +162,25 @@ pub struct Settings {
     /// Cash sweep / shortfall rules
     #[serde(default)]
     pub cash: CashSettings,
+    /// Spouse / partner, when planning for two people
+    #[serde(default)]
+    pub spouse: Option<Person>,
+    /// Flat rates or federal brackets
+    #[serde(default)]
+    pub tax_mode: TaxMode,
+    /// Filing status used by the brackets
+    #[serde(default)]
+    pub filing_status: FilingStatus,
+    /// Age-based account rules
+    #[serde(default)]
+    pub rules: AccountRules,
+    /// Variable-return analysis settings
+    #[serde(default)]
+    pub monte_carlo: MonteCarloSettings,
+    /// Per-year return shocks, in standard deviations, for one Monte Carlo
+    /// trial.  Empty for the ordinary (expected-return) projection.
+    #[serde(skip)]
+    pub return_shocks: BTreeMap<u32, f64>,
 }
 
 impl Settings {
@@ -110,8 +193,53 @@ impl Settings {
     pub fn year_die(&self) -> u32 {
         self.year_born + self.age_die
     }
+    /// The last simulated year: when the longer-lived member of the household dies
     pub fn year_end(&self) -> u32 {
-        self.year_born + self.age_die
+        self.year_die().max(self.spouse_year_die())
+    }
+    /// When the spouse plans to retire (your own retirement year without a spouse)
+    pub fn spouse_year_retire(&self) -> u32 {
+        match &self.spouse {
+            Some(spouse) => spouse.year_born + spouse.age_retire,
+            None => self.year_retire(),
+        }
+    }
+    /// When the spouse's plan ends (your own without a spouse)
+    pub fn spouse_year_die(&self) -> u32 {
+        match &self.spouse {
+            Some(spouse) => spouse.year_born + spouse.age_die,
+            None => self.year_die(),
+        }
+    }
+    /// Birth year of an account's owner (your own when no spouse is configured)
+    pub fn year_born_of(&self, owner: Owner) -> u32 {
+        match (owner, &self.spouse) {
+            (Owner::Spouse, Some(spouse)) => spouse.year_born,
+            _ => self.year_born,
+        }
+    }
+    /// The owner's age at the end of `year`
+    pub fn age_of(&self, owner: Owner, year: u32) -> u32 {
+        year.saturating_sub(self.year_born_of(owner))
+    }
+    /// The last year the owner is alive
+    pub fn year_die_of(&self, owner: Owner) -> u32 {
+        match owner {
+            Owner::Primary => self.year_die(),
+            Owner::Spouse => self.spouse_year_die(),
+        }
+    }
+    /// An investment account's return for `year`: the expected return, moved
+    /// by that year's shock when a Monte Carlo trial is running.  Volatility
+    /// scales with the expected return, so a savings account barely moves
+    /// while a stock fund swings widely.
+    pub fn investment_return(&self, expected: f64, year: u32) -> f64 {
+        match self.return_shocks.get(&year) {
+            Some(shock) => {
+                (expected + shock * self.monte_carlo.volatility_ratio * expected.abs()).max(-99_f64)
+            }
+            None => expected,
+        }
     }
     pub fn is_retired(&self, year: u32) -> bool {
         year >= self.year_retire()
@@ -119,9 +247,27 @@ impl Settings {
     /// Income tax plus capital-gains tax due on a year's taxable totals.
     /// Negative totals are floored at zero: deductions can offset other
     /// income but never produce a refund.
-    pub fn income_tax(&self, _year: u32, ordinary: f64, capital_gains: f64) -> f64 {
-        ordinary.max(0_f64) * (self.tax_income / 100_f64)
-            + capital_gains.max(0_f64) * (self.tax_capital_gains / 100_f64)
+    pub fn income_tax(&self, year: u32, ordinary: f64, capital_gains: f64) -> f64 {
+        match self.tax_mode {
+            TaxMode::Flat => {
+                ordinary.max(0_f64) * (self.tax_income / 100_f64)
+                    + capital_gains.max(0_f64) * (self.tax_capital_gains / 100_f64)
+            }
+            TaxMode::Brackets => bracket_tax(
+                self.filing_status,
+                self.index_from(BRACKET_BASE_YEAR, year),
+                ordinary,
+                capital_gains,
+            ),
+        }
+    }
+    /// Growth factor of an inflation-indexed amount stated for `base_year`
+    /// by `year` (below one for earlier years)
+    pub fn index_from(&self, base_year: u32, year: u32) -> f64 {
+        f64::powf(
+            1_f64 + self.inflation_base / 100_f64,
+            year as f64 - base_year as f64,
+        )
     }
     /// Total tax for a year given ordinary taxable income *before* Social
     /// Security, realised gains, and the household's benefits (whose taxable
@@ -176,6 +322,16 @@ impl Settings {
                 "year_born plus age_retire/age_die overflows a year value",
             ));
         }
+        if let Some(spouse) = &self.spouse
+            && spouse
+                .year_born
+                .checked_add(spouse.age_die.max(spouse.age_retire))
+                .is_none()
+        {
+            return Err(Error::config(
+                "spouse year_born plus age_retire/age_die overflows a year value",
+            ));
+        }
         if self.year_start > self.year_end() {
             return Err(Error::config(format!(
                 "year_start ({}) is after the end of the simulation ({}) — nothing to simulate",
@@ -213,6 +369,18 @@ impl Settings {
             return Err(Error::config(format!(
                 "inflation_base must be greater than -100 percent (got {})",
                 self.inflation_base
+            )));
+        }
+        if !(0.0..=100.0).contains(&self.ssa.benefit_cut_percent) {
+            return Err(Error::config(format!(
+                "Social Security benefit cut must be between 0 and 100 percent (got {})",
+                self.ssa.benefit_cut_percent
+            )));
+        }
+        if self.monte_carlo.volatility_ratio < 0.0 {
+            return Err(Error::config(format!(
+                "Monte Carlo volatility must not be negative (got {})",
+                self.monte_carlo.volatility_ratio
             )));
         }
         if self.cash.buffer < 0.0 {
@@ -304,6 +472,59 @@ mod tests {
             - settings.tax_with_ssa(2010, 0.0, 0.0, 30000.0);
         assert!((gross - extra_tax - 30000.0).abs() < 0.05, "{gross}");
         assert!(gross > 37500.0, "{gross}");
+    }
+
+    #[test]
+    fn spouse_extends_the_plan_and_supplies_dates() {
+        use super::{Owner, Person};
+        let mut settings = test_settings_values();
+        // without a spouse the spouse keywords fall back to your own dates
+        assert_eq!(settings.spouse_year_retire(), 2030);
+        assert_eq!(settings.year_born_of(Owner::Spouse), 1980);
+        settings.spouse = Some(Person {
+            year_born: 1985,
+            age_retire: 60,
+            age_die: 100,
+        });
+        assert_eq!(settings.spouse_year_retire(), 2045);
+        assert_eq!(settings.spouse_year_die(), 2085);
+        // the plan runs until the longer-lived person dies
+        assert_eq!(settings.year_end(), 2085);
+        assert_eq!(settings.year_die(), 2080);
+        assert_eq!(settings.age_of(Owner::Spouse, 2050), 65);
+        assert_eq!(settings.age_of(Owner::Primary, 2050), 70);
+    }
+
+    #[test]
+    fn bracket_mode_uses_indexed_federal_brackets() {
+        use super::{FilingStatus, TaxMode};
+        let mut settings = test_settings_values();
+        settings.tax_mode = TaxMode::Brackets;
+        settings.filing_status = FilingStatus::Single;
+        // 2025 is the table's base year: 100,000 of income owes 13,449
+        assert!((settings.income_tax(2025, 100000.0, 0.0) - 13449.0).abs() < 0.01);
+        // ten years of 5% inflation later the same nominal income owes less,
+        // because every threshold has grown
+        assert!(settings.income_tax(2035, 100000.0, 0.0) < 9000.0);
+        // gross-up still leaves exactly the amount needed
+        let gross = settings.gross_up(2025, 50000.0, 0.0, 0.0, 10000.0);
+        let extra = settings.income_tax(2025, 50000.0 + gross, 0.0)
+            - settings.income_tax(2025, 50000.0, 0.0);
+        assert!((gross - extra - 10000.0).abs() < 0.05, "{gross}");
+    }
+
+    #[test]
+    fn return_shocks_scale_with_the_expected_return() {
+        let mut settings = test_settings_values();
+        assert_eq!(settings.investment_return(7.0, 2010), 7.0);
+        settings.return_shocks.insert(2010, -1.0);
+        // one standard deviation down at a ratio of 2: 7 - 14 = -7
+        assert_eq!(settings.investment_return(7.0, 2010), -7.0);
+        assert_eq!(settings.investment_return(2.0, 2010), -2.0);
+        // other years are unaffected, and a loss can never exceed the balance
+        assert_eq!(settings.investment_return(7.0, 2011), 7.0);
+        settings.return_shocks.insert(2012, -50.0);
+        assert_eq!(settings.investment_return(7.0, 2012), -99.0);
     }
 
     #[test]

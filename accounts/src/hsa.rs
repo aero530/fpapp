@@ -34,6 +34,16 @@ pub struct Hsa {
     /// Only contribute_pretax_untaxed_when_used (the actual HSA tax treatment)
     /// is supported; validated in init.
     tax_status: TaxStatus,
+    /// Whose account this is: sets the age used for the catch-up allowance
+    #[serde(default)]
+    owner: Owner,
+    /// Yearly limit on contributions, yours and your employer's together
+    /// [in today's dollars]
+    #[serde(default)]
+    contribution_limit: Option<f64>,
+    /// Extra contribution allowed from age 55 [in today's dollars]
+    #[serde(default)]
+    catch_up: Option<f64>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -69,6 +79,12 @@ impl Account for Hsa {
         }
         require_non_negative(self.contribution_value, "contribution value")?;
         require_non_negative(self.employer_contribution, "employer contribution")?;
+        if let Some(limit) = self.contribution_limit {
+            require_non_negative(limit, "contribution limit")?;
+        }
+        if let Some(catch_up) = self.catch_up {
+            require_non_negative(catch_up, "catch-up contribution")?;
+        }
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
         self.table.validate_non_negative()?;
         self.analysis = SavingsTables::new(&self.table, &None, &None, &None, &None);
@@ -125,8 +141,8 @@ impl Account for Hsa {
         }
 
         // Calculate earnings
-        result.earning =
-            self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
+        result.earning = self.analysis.value.get(year).unwrap()
+            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
 
         // Add earnings to earnings and value tables
         self.analysis.earnings.insert(year, result.earning);
@@ -149,6 +165,18 @@ impl Account for Hsa {
                 }
                 _ => self.employer_contribution,
             };
+            // The statutory limit covers both contributions; the employer's
+            // comes first and yours fills what is left
+            if let Some(limit) = self.contribution_limit {
+                let catch_up = if settings.age_of(self.owner, year) >= rules::HSA_CATCH_UP_AGE {
+                    self.catch_up.unwrap_or_default()
+                } else {
+                    0_f64
+                };
+                let cap = fixed_with_inflation(limit + catch_up, year, settings);
+                result.employer_contribution = result.employer_contribution.min(cap);
+                result.contribution = result.contribution.min(cap - result.employer_contribution);
+            }
         }
 
         // Add contribution to contribution and value tables
@@ -214,6 +242,9 @@ mod tests {
             employer_contribution: 0.0,
             yearly_return: PercentInput::ConstantFloat(0.0),
             tax_status: TaxStatus::ContributePretaxUntaxedWhenUsed,
+            owner: Owner::Primary,
+            contribution_limit: None,
+            catch_up: None,
             notes: None,
             analysis: SavingsTables::default(),
             dates: Dates::default(),
@@ -301,5 +332,29 @@ mod tests {
         let settings = test_settings_values();
         let err = account.init(None, &settings).unwrap_err();
         assert!(err.to_string().contains("HSA"));
+    }
+
+    #[test]
+    fn contribution_limit_covers_employer_money_first() {
+        let mut account = test_account();
+        account.end_in = YearInput::ConstantInt(2040);
+        account.employer_contribution = 300.0;
+        account.contribution_limit = Some(600.0);
+        account.catch_up = Some(1000.0);
+        let settings = Settings {
+            inflation_base: 0.0,
+            ..test_settings_values()
+        };
+        account.init(None, &settings).unwrap();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2000, false).unwrap();
+        // 300 from the employer leaves room for 300 of the 500 wanted
+        let impact = account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 300.0);
+        assert_approx_eq!(f64, impact.income_taxable, -300.0);
+        // born 1980: the catch-up from 55 (2035) makes room for all 500
+        totals.add_year(2035, false).unwrap();
+        let impact = account.simulate(2035, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 500.0);
     }
 }

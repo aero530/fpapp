@@ -4,7 +4,16 @@ use std::collections::HashMap;
 /// Per-account plot series keyed by account uuid, plus the aggregate totals
 pub type AnalysisOutput = (HashMap<String, Vec<PlotDataSet>>, YearlyTotals);
 
-pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
+pub fn run(data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
+    run_with(data, false)
+}
+
+/// Run the projection.  `quiet` drops the warnings (used by the Monte Carlo
+/// analysis, which would otherwise repeat them for every trial).
+pub(crate) fn run_with(
+    mut data: UserData<SimAccount>,
+    quiet: bool,
+) -> Result<AnalysisOutput, Error> {
     // Reject configurations that would silently produce an empty or corrupt run
     data.settings.validate()?;
 
@@ -44,18 +53,22 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
                     // Same rule the year loop applies to linked values: only
                     // Income accounts can be linked, so don't resolve dates
                     // from a wrong-typed account either
-                    log::warn!(
-                        "income_link on '{}' points to {:?}, not Income — treating as unlinked",
-                        data.accounts[uuid].name(),
-                        linked.type_id()
-                    );
+                    if !quiet {
+                        log::warn!(
+                            "income_link on '{}' points to {:?}, not Income — treating as unlinked",
+                            data.accounts[uuid].name(),
+                            linked.type_id()
+                        );
+                    }
                     None
                 }
                 None => {
-                    log::warn!(
-                        "linked account {} not found — treating as unlinked",
-                        link_id
-                    );
+                    if !quiet {
+                        log::warn!(
+                            "linked account {} not found — treating as unlinked",
+                            link_id
+                        );
+                    }
                     None
                 }
             },
@@ -66,6 +79,26 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
         account
             .init(linked_dates, &data.settings)
             .map_err(|e| e.with_context(format!("account '{}'", account.name())))?;
+    }
+
+    // Hand each Social Security account its linked spouse's benefit, for
+    // spousal and survivor benefits
+    for uuid in &account_order {
+        let Some(link) = data.accounts[uuid].spouse_ssa_link() else {
+            continue;
+        };
+        let summary = match data.accounts.get(&link) {
+            Some(spouse) if link != *uuid => spouse.ssa_summary(&data.settings),
+            _ => None,
+        };
+        match summary {
+            Some(summary) => data.accounts.get_mut(uuid).unwrap().set_spouse_ssa(summary),
+            None if !quiet => log::warn!(
+                "the spouse account linked from '{}' is not another Social Security account — ignoring the link",
+                data.accounts[uuid].name()
+            ),
+            None => {}
+        }
     }
 
     // Resolve link ids once instead of cloning them for every account-year
@@ -83,13 +116,23 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
 
     let cash = data.settings.cash.clone();
     validate_cash_settings(&data)?;
+    validate_transfers(&data)?;
     let cover_order = shortfall_cover_order(&data, &account_order);
+    // Money accounts set aside for other accounts during the year
+    let mut transfers: Vec<(String, f64)> = Vec::new();
 
     for year in years {
         yearly_totals.add_year(year, true)?;
 
         for uuid in main_order.iter() {
-            simulate_account(&mut data, &link_ids, uuid, year, &mut yearly_totals)?;
+            simulate_account(
+                &mut data,
+                &link_ids,
+                uuid,
+                year,
+                &mut yearly_totals,
+                &mut transfers,
+            )?;
         }
 
         if !shortfall_order.is_empty() {
@@ -99,7 +142,14 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
                 .sum();
             yearly_totals.snapshot_shortfall(year, &data.settings, pool);
             for uuid in shortfall_order.iter() {
-                simulate_account(&mut data, &link_ids, uuid, year, &mut yearly_totals)?;
+                simulate_account(
+                    &mut data,
+                    &link_ids,
+                    uuid,
+                    year,
+                    &mut yearly_totals,
+                    &mut transfers,
+                )?;
             }
         }
 
@@ -110,6 +160,16 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
         yearly_totals.pay_income_tax_from_net(year, &data.settings);
         yearly_totals.pay_expenses_from_net(year);
         yearly_totals.pay_healthcare_expenses_from_net(year);
+        yearly_totals.pay_education_expenses_from_net(year);
+
+        // Deliver transfers between accounts (Roth conversions)
+        for (target, amount) in transfers.drain(..) {
+            data.accounts
+                .get_mut(&target)
+                .ok_or_else(|| Error::internal("transfer target missing"))?
+                .deposit(year, amount)
+                .map_err(|e| e.with_context("account transfer"))?;
+        }
 
         // Cover a cash shortfall from savings, in the configured order,
         // bringing cash back up to the buffer
@@ -160,22 +220,31 @@ pub fn run(mut data: UserData<SimAccount>) -> Result<AnalysisOutput, Error> {
         // earmarked for education, not retirement cost of living.
         let mut saving_total = 0_f64;
         let mut hsa_total = 0_f64;
-        for account in data.accounts.values() {
+        let mut college_total = 0_f64;
+        let mut debt_total = 0_f64;
+        let mut home_total = 0_f64;
+        // summed in the fixed account order so the totals are reproducible
+        // to the last bit (HashMap order must not reach floating-point sums)
+        for uuid in account_order.iter() {
+            let account = &data.accounts[uuid];
+            let value = account.get_value(year).unwrap_or_default();
             match account.type_id() {
-                AccountType::Savings | AccountType::Retirement => {
-                    saving_total += account.get_value(year).unwrap_or_default();
-                }
-                AccountType::Hsa => {
-                    hsa_total += account.get_value(year).unwrap_or_default();
-                }
+                AccountType::Savings | AccountType::Retirement => saving_total += value,
+                AccountType::Hsa => hsa_total += value,
+                AccountType::College => college_total += value,
+                AccountType::Loan | AccountType::Mortgage => debt_total += value,
                 _ => {}
             }
+            home_total += account.home_value(year, &data.settings).unwrap_or_default();
         }
         yearly_totals.set_saving(year, saving_total);
         yearly_totals.set_hsa(year, hsa_total);
+        yearly_totals.set_balance_sheet(year, college_total, debt_total, home_total);
     }
 
-    warn_about_plan_health(&yearly_totals);
+    if !quiet {
+        warn_about_plan_health(&yearly_totals);
+    }
 
     let mut plot_data: HashMap<String, Vec<PlotDataSet>> = HashMap::new();
     for (uuid, account) in data.accounts.iter() {
@@ -192,6 +261,7 @@ fn simulate_account(
     uuid: &str,
     year: u32,
     yearly_totals: &mut YearlyTotals,
+    transfers: &mut Vec<(String, f64)>,
 ) -> Result<(), Error> {
     let link_value = match &link_ids[uuid] {
         Some(id) => match data.accounts.get(id) {
@@ -217,7 +287,35 @@ fn simulate_account(
             year,
             message: e.message().to_string(),
         })?;
+    if let Some(transfer) = account.take_transfer() {
+        transfers.push(transfer);
+    }
     yearly_totals.update(year, impact);
+    Ok(())
+}
+
+/// A conversion must name another Retirement account
+fn validate_transfers(data: &UserData<SimAccount>) -> Result<(), Error> {
+    for (uuid, account) in data.accounts.iter() {
+        let Some(target) = account.transfer_target() else {
+            continue;
+        };
+        match data.accounts.get(&target) {
+            Some(to) if to.type_id() == AccountType::Retirement && target != *uuid => {}
+            Some(_) => {
+                return Err(Error::config(format!(
+                    "the conversion from '{}' must go to a different Retirement account",
+                    account.name()
+                )));
+            }
+            None => {
+                return Err(Error::config(format!(
+                    "the conversion target of '{}' no longer exists — choose another account",
+                    account.name()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -279,20 +377,15 @@ fn shortfall_cover_order(data: &UserData<SimAccount>, account_order: &[String]) 
 /// Say so when the plan runs out of money, instead of leaving it to be
 /// spotted as a line dipping below zero on a chart
 fn warn_about_plan_health(totals: &YearlyTotals) {
-    if let Some((year, _)) = totals.net.iter().find(|(_, net)| *net < -0.5) {
+    let summary = totals.summary();
+    if let Some(year) = summary.first_negative_cash_year {
         log::warn!(
             "cash goes negative in {} — spending is not covered by income and withdrawals from that year",
             year
         );
     }
-    let mut had_savings = false;
-    for (year, saving) in totals.saving.iter() {
-        if saving > 0.5 {
-            had_savings = true;
-        } else if had_savings {
-            log::warn!("savings and retirement accounts are exhausted in {}", year);
-            break;
-        }
+    if let Some(year) = summary.savings_depleted_year {
+        log::warn!("savings and retirement accounts are exhausted in {}", year);
     }
 }
 
@@ -1082,5 +1175,271 @@ mod tests {
         assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 25500.0);
         // savings pool holds the retirement balance
         assert_approx_eq!(f64, totals.saving.get(2020).unwrap(), 5000.0);
+    }
+
+    /// A retirement account holding `balance`, with extra JSON fields
+    fn retirement_json(name: &str, balance: f64, tax_status: &str, extra: &str) -> String {
+        format!(
+            r#""{name}": {{
+                "type": "retirement", "name": "{name}", "table": {{ "2019": {balance} }},
+                "contributions": null, "earnings": null, "withdrawals": null,
+                "employerContributions": null, "incomeLink": null, "matching": null,
+                "startIn": 2019, "endIn": 2019, "startOut": 2031, "endOut": 2031,
+                "contributionValue": 0.0, "contributionType": "fixed",
+                "yearlyReturn": 0.0, "withdrawalType": "other",
+                "withdrawalValue": 0.0, "taxStatus": "{tax_status}", {extra} "notes": null
+            }}"#
+        )
+    }
+
+    #[test]
+    fn roth_conversion_moves_money_and_taxes_it() {
+        let accounts = format!(
+            "{},{},{}",
+            income_json("job", 50000.0),
+            retirement_json(
+                "trad",
+                100000.0,
+                TRADITIONAL,
+                r#""conversion": { "to": "roth", "amount": 10000, "start": 2020, "end": 2022 },"#
+            ),
+            retirement_json("roth", 0.0, ROTH, "")
+        );
+        let (plots, totals) = crate::run(user_data(&accounts)).unwrap();
+        let value = |uuid: &str, year: u32| {
+            plots[uuid][0]
+                .data
+                .iter()
+                .find(|point| point.x == year)
+                .map(|point| point.y)
+                .unwrap()
+        };
+        assert_approx_eq!(f64, value("trad", 2020), 90000.0);
+        assert_approx_eq!(f64, value("roth", 2020), 10000.0);
+        assert_approx_eq!(f64, value("trad", 2025), 70000.0);
+        assert_approx_eq!(f64, value("roth", 2025), 30000.0);
+        // the conversion is taxable income but not cash: 20% of 60000
+        assert_approx_eq!(f64, totals.income.get(2020).unwrap(), 50000.0);
+        assert_approx_eq!(f64, totals.tax_burden.get(2020).unwrap(), 12000.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 38000.0);
+        assert_approx_eq!(f64, totals.tax_burden.get(2023).unwrap(), 10000.0);
+        // nothing is created or lost
+        for year in 2020..=2030 {
+            assert_approx_eq!(f64, totals.saving.get(year).unwrap(), 100000.0);
+        }
+    }
+
+    #[test]
+    fn conversion_target_must_be_another_retirement_account() {
+        let conversion = |to: &str| {
+            format!(
+                r#""conversion": {{ "to": "{to}", "amount": 1000, "start": 2020, "end": 2022 }},"#
+            )
+        };
+        let missing = retirement_json("trad", 1000.0, TRADITIONAL, &conversion("gone"));
+        let err = crate::run(user_data(&missing)).unwrap_err();
+        assert!(err.to_string().contains("no longer exists"), "{err}");
+
+        let itself = retirement_json("trad", 1000.0, TRADITIONAL, &conversion("trad"));
+        assert!(crate::run(user_data(&itself)).is_err());
+
+        let to_savings = format!(
+            "{},{}",
+            retirement_json("trad", 1000.0, TRADITIONAL, &conversion("sav")),
+            drawdown_json("savings", "sav", 0.0, "other", 0.0, ROTH)
+        );
+        let err = crate::run(user_data(&to_savings)).unwrap_err();
+        assert!(err.to_string().contains("Retirement account"), "{err}");
+    }
+
+    #[test]
+    fn college_account_pays_education_expenses_then_cash_does() {
+        let accounts = format!(
+            "{},{}",
+            drawdown_json("college", "529", 50000.0, "education_expenses", 0.0, ROTH),
+            r#""tuition": {
+                "type": "expense", "name": "tuition", "table": {},
+                "startOut": 2020, "endOut": 2023,
+                "expenseType": "fixed", "expenseValue": 20000,
+                "isHealthcare": false, "isEducation": true, "notes": null
+            }"#
+        );
+        let totals = run_totals(&accounts);
+        // 2020 and 2021 are paid in full from the 529
+        assert_approx_eq!(f64, totals.college.get(2020).unwrap(), 30000.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 0.0);
+        assert_approx_eq!(f64, totals.net.get(2021).unwrap(), 0.0);
+        // 2022: the last 10000 of the 529, and 10000 from cash
+        assert_approx_eq!(f64, totals.college.get(2022).unwrap(), 0.0);
+        assert_approx_eq!(f64, totals.net.get(2022).unwrap(), -10000.0);
+        // 2023: all from cash; nothing after tuition ends
+        assert_approx_eq!(f64, totals.net.get(2023).unwrap(), -30000.0);
+        assert_approx_eq!(f64, totals.net.get(2030).unwrap(), -30000.0);
+        // the gross cost is reported whoever paid it
+        assert_approx_eq!(
+            f64,
+            totals.education_expense_total.get(2020).unwrap(),
+            20000.0
+        );
+        assert_approx_eq!(f64, totals.education_expense_total.get(2024).unwrap(), 0.0);
+        assert_approx_eq!(f64, totals.col.get(2020).unwrap(), 20000.0);
+    }
+
+    #[test]
+    fn education_withdrawals_are_only_for_college_accounts() {
+        for kind in ["savings", "retirement"] {
+            let accounts = drawdown_json(kind, "acct", 1000.0, "education_expenses", 0.0, ROTH);
+            let err = crate::run(user_data(&accounts)).unwrap_err();
+            assert!(err.to_string().contains("college"), "{err}");
+        }
+    }
+
+    #[test]
+    fn education_expenses_count_toward_the_shortfall() {
+        // tuition with no college account must be drawn from the
+        // shortfall-covering account like any other cost
+        let accounts = format!(
+            "{},{}",
+            drawdown_json("savings", "sav", 500000.0, "col_frac_of_savings", 0.0, ROTH),
+            r#""tuition": {
+                "type": "expense", "name": "tuition", "table": {},
+                "startOut": 2020, "endOut": 2030,
+                "expenseType": "fixed", "expenseValue": 20000,
+                "isHealthcare": false, "isEducation": true, "notes": null
+            }"#
+        );
+        let totals = run_totals(&accounts);
+        for year in 2020..=2030 {
+            assert_approx_eq!(f64, totals.net.get(year).unwrap(), 0.0, epsilon = 1e-6);
+        }
+        assert_approx_eq!(f64, totals.saving.get(2030).unwrap(), 280000.0);
+    }
+
+    #[test]
+    fn events_hit_cash_in_their_year_only() {
+        let accounts = r#""gift": {
+                "type": "event", "name": "gift", "kind": "windfall",
+                "year": 2022, "amount": 50000, "inflates": false, "notes": null
+            },
+            "bonus": {
+                "type": "event", "name": "bonus", "kind": "windfall",
+                "year": 2024, "amount": 10000, "inflates": false, "taxable": true, "notes": null
+            },
+            "car": {
+                "type": "event", "name": "car", "kind": "purchase",
+                "year": 2026, "amount": 30000, "inflates": false, "notes": null
+            }"#;
+        let totals = run_totals(accounts);
+        assert_approx_eq!(f64, totals.net.get(2021).unwrap(), 0.0);
+        assert_approx_eq!(f64, totals.net.get(2022).unwrap(), 50000.0);
+        assert_approx_eq!(f64, totals.tax_burden.get(2022).unwrap(), 0.0);
+        // the taxable bonus loses 20%
+        assert_approx_eq!(f64, totals.net.get(2024).unwrap(), 58000.0);
+        assert_approx_eq!(f64, totals.net.get(2026).unwrap(), 28000.0);
+        assert_approx_eq!(f64, totals.net.get(2030).unwrap(), 28000.0);
+        // a windfall is not wages
+        assert_approx_eq!(f64, totals.earned_income.get(2022).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn net_worth_adds_up_the_balance_sheet() {
+        let accounts = format!(
+            "{},{},{},{}",
+            income_json("job", 10000.0),
+            drawdown_json("savings", "sav", 5000.0, "other", 0.0, ROTH),
+            drawdown_json("college", "529", 2000.0, "other", 0.0, ROTH),
+            r#""mort": {
+                "type": "mortgage", "name": "mort", "table": { "2020": 80000 },
+                "startOut": 2020, "endOut": 2030,
+                "paymentType": "fixed", "paymentValue": 0.0,
+                "rate": 0.0, "compoundTime": 12.0,
+                "mortgageInsurance": 0.0, "ltvLimit": 100.0,
+                "escrowValue": 0.0, "homeValue": 100000.0, "notes": null
+            }"#
+        );
+        let totals = run_totals(&accounts);
+        assert_approx_eq!(f64, totals.debt.get(2020).unwrap(), 80000.0);
+        assert_approx_eq!(f64, totals.home_value.get(2020).unwrap(), 100000.0);
+        assert_approx_eq!(f64, totals.college.get(2020).unwrap(), 2000.0);
+        // 8000 cash + 5000 savings + 2000 college + 100000 home - 80000 debt
+        assert_approx_eq!(f64, totals.net_worth.get(2020).unwrap(), 35000.0);
+        assert_approx_eq!(f64, totals.net_worth.get(2021).unwrap(), 43000.0);
+        let summary = totals.summary();
+        assert!(summary.is_funded());
+        assert_approx_eq!(
+            f64,
+            summary.end_net_worth,
+            totals.net_worth.get(2030).unwrap()
+        );
+        assert_approx_eq!(f64, summary.lifetime_income, 110000.0);
+        assert_approx_eq!(f64, summary.lifetime_tax, 22000.0);
+    }
+
+    #[test]
+    fn linked_spouse_accounts_pay_spousal_then_survivor_benefits() {
+        // "high" is paid 30000 until 2025.  "low" earns 5000 on its own
+        // record: it is topped up to half of 30000 while "high" is alive and
+        // steps up to the full 30000 afterwards.
+        let accounts = r#""high": {
+                "type": "ssa", "name": "high", "base": 30000, "cola": 0.0,
+                "startIn": 2020, "endIn": 2025, "notes": null
+            },
+            "low": {
+                "type": "ssa", "name": "low", "base": 5000, "cola": 0.0,
+                "startIn": 2020, "endIn": 2030, "fullRetirementAge": 62,
+                "spouseLink": "high", "notes": null
+            }"#;
+        let totals = run_totals(accounts);
+        assert_approx_eq!(f64, totals.ssa_benefit.get(2020).unwrap(), 45000.0);
+        assert_approx_eq!(f64, totals.ssa_benefit.get(2025).unwrap(), 45000.0);
+        assert_approx_eq!(f64, totals.ssa_benefit.get(2026).unwrap(), 30000.0);
+        assert_approx_eq!(f64, totals.ssa_benefit.get(2030).unwrap(), 30000.0);
+    }
+
+    #[test]
+    fn earnings_test_uses_the_linked_income_account() {
+        // born 1980, so 40 in 2020: well short of full retirement age.  With
+        // no inflation the limit in 2020 is the 2025 figure, 23400; wages of
+        // 33400 withhold 5000 of the 12000 benefit.
+        let accounts = format!(
+            "{},{}",
+            income_json("job", 33400.0),
+            r#""ssa": {
+                "type": "ssa", "name": "ssa", "base": 12000, "cola": 0.0,
+                "startIn": 2020, "endIn": 2030, "incomeLink": "job", "notes": null
+            }"#
+        );
+        let totals = run_totals(&accounts);
+        assert_approx_eq!(f64, totals.ssa_benefit.get(2020).unwrap(), 7000.0);
+    }
+
+    #[test]
+    fn spouse_extends_the_plan_to_the_longer_life() {
+        let mut data = user_data(&income_json("job", 1000.0));
+        data.settings.spouse = Some(crate::inputs::Person {
+            year_born: 1985,
+            age_retire: 45,
+            age_die: 50,
+        });
+        let totals = crate::run(data).unwrap().1;
+        assert_eq!(totals.years().last().copied(), Some(2035));
+    }
+
+    #[test]
+    fn early_withdrawal_penalty_is_charged_with_the_tax() {
+        let mut data = user_data(&drawdown_json(
+            "retirement",
+            "ira",
+            100000.0,
+            "fixed",
+            10000.0,
+            TRADITIONAL,
+        ));
+        data.settings.rules.early_withdrawal_penalty = true;
+        let totals = crate::run(data).unwrap().1;
+        // 40 in 2020: 20% tax plus the 10% penalty
+        assert_approx_eq!(f64, totals.penalty.get(2020).unwrap(), 1000.0);
+        assert_approx_eq!(f64, totals.tax_burden.get(2020).unwrap(), 3000.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 7000.0);
     }
 }

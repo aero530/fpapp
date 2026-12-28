@@ -37,6 +37,15 @@ pub enum FileEvent {
         path: Option<PathBuf>,
         name: String,
     },
+    /// A second plan, opened only to compare its results with the open one.
+    ComparisonOpened {
+        name: String,
+        text: String,
+    },
+    /// A report (not the plan itself) was written out.
+    Exported {
+        name: String,
+    },
     Failed(String),
 }
 

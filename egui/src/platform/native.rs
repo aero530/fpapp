@@ -26,6 +26,45 @@ impl FileIo {
         }
     }
 
+    /// Ask for a second plan file to compare against.  The open plan and its
+    /// file location are left alone.
+    pub fn open_comparison(&self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return; // cancelled
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => self.finish(FileEvent::ComparisonOpened {
+                name: file_name(&path),
+                text,
+            }),
+            Err(e) => self.finish(FileEvent::Failed(format!("Failed to open file: {}", e))),
+        }
+    }
+
+    /// Ask where to put a CSV report and write it.
+    pub fn export(&self, suggested_name: &str, text: String) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name(suggested_name)
+            .save_file()
+        else {
+            return; // cancelled
+        };
+        self.write_export(&path, text);
+    }
+
+    fn write_export(&self, path: &Path, text: String) {
+        match std::fs::write(path, text) {
+            Ok(()) => self.finish(FileEvent::Exported {
+                name: file_name(path),
+            }),
+            Err(e) => self.finish(FileEvent::Failed(format!("Failed to export file: {}", e))),
+        }
+    }
+
     /// Write `text` out, prompting for a location when asked to or when the
     /// plan has no file yet.
     pub fn save(&self, mode: SaveMode, current: Option<&Path>, suggested_name: &str, text: String) {
@@ -108,6 +147,26 @@ mod tests {
             _ => panic!("the save was not reported back to the app"),
         }
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_export_is_written_and_reported_without_touching_the_plan_file() {
+        let dir = std::env::temp_dir().join(format!("fpapp-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("could not create the temp directory");
+        let path = dir.join("plan.csv");
+
+        let io = file_io();
+        io.write_export(&path, String::from("year,income\n2025,1\n"));
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("file was not written"),
+            "year,income\n2025,1\n"
+        );
+        match io.next_event() {
+            Some(FileEvent::Exported { name }) => assert_eq!(name, "plan.csv"),
+            _ => panic!("the export was not reported back to the app"),
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

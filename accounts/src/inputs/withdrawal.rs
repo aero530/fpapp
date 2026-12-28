@@ -22,6 +22,8 @@ pub enum WithdrawalOptions {
     /// this strategy in proportion to their opening balances
     /// (the data-file name predates the shortfall calculation)
     ColFracOfSavings,
+    /// pay the year's outstanding education expenses (college accounts only)
+    EducationExpenses,
     /// Withdrawals are manually calculated or are none
     Other,
 }
@@ -45,7 +47,8 @@ impl WithdrawalOptions {
         opening_balance: f64,
     ) -> f64 {
         let output = match self {
-            WithdrawalOptions::Other => 0_f64,
+            // education withdrawals are worked out by the college account itself
+            WithdrawalOptions::Other | WithdrawalOptions::EducationExpenses => 0_f64,
             WithdrawalOptions::Fixed => withdrawal_value,
             WithdrawalOptions::FixedWithInflation => {
                 fixed_with_inflation(withdrawal_value, year, settings)

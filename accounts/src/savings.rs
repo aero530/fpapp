@@ -66,6 +66,11 @@ impl Account for Savings {
         require_non_negative(self.contribution_value, "contribution value")?;
         require_non_negative(self.withdrawal_value, "withdrawal value")?;
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
+        if self.withdrawal_type == WithdrawalOptions::EducationExpenses {
+            return Err(Error::config(
+                "the 'education expenses' withdrawal type is only for college accounts",
+            ));
+        }
         self.table.validate_non_negative()?;
 
         self.analysis = SavingsTables::new(
@@ -165,8 +170,8 @@ impl Account for Savings {
         let opening_balance = self.analysis.value.get(year).unwrap();
 
         // Calculate earnings
-        result.earning =
-            self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
+        result.earning = self.analysis.value.get(year).unwrap()
+            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
 
         // Add earnings to earnings table & increase account value by earnings
         self.analysis.earnings.insert(year, result.earning);

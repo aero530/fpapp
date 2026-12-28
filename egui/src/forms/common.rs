@@ -2,10 +2,94 @@
 //! (retirement, hsa, college, savings), which are ~80% identical.
 
 use eframe::egui;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::CONTRIBUTION_OPTIONS;
+use crate::app::FpApp;
 use crate::widgets;
+
+/// Whose account this is.  Only shown when the plan has a spouse (or the
+/// account is already marked as theirs), since it changes nothing otherwise.
+pub(super) fn owner_row(
+    ui: &mut egui::Ui,
+    a: &mut Value,
+    id_prefix: &str,
+    uuid: &str,
+    app: &FpApp,
+) -> bool {
+    let is_spouse = a["owner"].as_str() == Some("spouse");
+    if app.data["settings"]["spouse"].is_null() && !is_spouse {
+        return false;
+    }
+    let mut changed = false;
+    ui.label("Owner:").on_hover_text(
+        "Whose account this is. Age-based rules (claiming age, catch-up contributions, required distributions, early-withdrawal penalty) use the owner's age.",
+    );
+    egui::ComboBox::new(format!("{}_owner_{}", id_prefix, uuid), "")
+        .selected_text(if is_spouse { "Spouse" } else { "You" })
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(!is_spouse, "You").clicked() && is_spouse {
+                a["owner"] = json!("self");
+                changed = true;
+            }
+            if ui.selectable_label(is_spouse, "Spouse").clicked() && !is_spouse {
+                a["owner"] = json!("spouse");
+                changed = true;
+            }
+        });
+    ui.end_row();
+    changed
+}
+
+/// Optional statutory contribution limit and catch-up allowance.
+/// `defaults` are the (limit, catch-up) filled in when the limit is switched on.
+pub(super) fn contribution_limit_rows(
+    ui: &mut egui::Ui,
+    a: &mut Value,
+    defaults: (f64, f64),
+    limit_tooltip: &str,
+    catch_up_tooltip: &str,
+) -> bool {
+    let mut c = false;
+    ui.label("");
+    let mut limited = !a["contributionLimit"].is_null();
+    if ui
+        .checkbox(&mut limited, "Apply a yearly contribution limit")
+        .on_hover_text(limit_tooltip)
+        .changed()
+    {
+        if limited {
+            a["contributionLimit"] = json!(defaults.0);
+            a["catchUp"] = json!(defaults.1);
+        } else {
+            a["contributionLimit"] = Value::Null;
+            a["catchUp"] = Value::Null;
+        }
+        c = true;
+    }
+    ui.end_row();
+    if limited {
+        c |= widgets::f64_field(
+            ui,
+            "Contribution Limit ($):",
+            a,
+            "contributionLimit",
+            100.0,
+            limit_tooltip,
+        );
+        ui.end_row();
+        c |= widgets::f64_field(
+            ui,
+            "Catch-Up Allowance ($):",
+            a,
+            "catchUp",
+            100.0,
+            catch_up_tooltip,
+        );
+        ui.end_row();
+    }
+    c
+}
 
 pub(super) fn name_row(ui: &mut egui::Ui, a: &mut Value) -> bool {
     let c = widgets::string_field(
@@ -177,7 +261,9 @@ pub(super) const COLLEGE_WITHDRAWAL_TOOLTIP: &str = "How money is taken out of t
      Fixed Amount — the same dollar amount every year\n\
      Fixed + Inflation — an amount in today's dollars, raised with inflation\n\
      Draw Down to Zero — the balance divided by the years left, so it is empty at the end year\n\
-     Other — no automatic withdrawals";
+     Pay Education Expenses — whatever the year's education expenses come to, while the money lasts\n\
+     Other — no automatic withdrawals\n\n\
+     Whatever the option, a withdrawal first pays the year's expenses marked as education; any cost the account cannot cover comes out of cash.";
 
 pub(super) fn notes_row(ui: &mut egui::Ui, a: &mut Value) -> bool {
     let c = widgets::notes_field(ui, a);

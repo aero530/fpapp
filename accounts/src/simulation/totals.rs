@@ -31,6 +31,10 @@ pub struct YearlyImpact {
     /// Social Security benefits received.  Their taxable portion is worked
     /// out once per year for the whole household, at settlement.
     pub ssa_benefit: f64,
+    /// Education costs that college accounts can pay (negative when paid)
+    pub education_expense: f64,
+    /// Tax penalties (such as the 10% on early retirement withdrawals)
+    pub penalty: f64,
 }
 
 /// Set of YearlyTotal tracked over multiple years
@@ -69,6 +73,52 @@ pub struct YearlyTotals {
     pub shortfall: Table,
     /// opening balance of all accounts sharing that year's shortfall
     pub withdrawal_pool: Table,
+    /// outstanding education costs not yet paid (zeroed after settlement)
+    pub education_expense: Table,
+    /// gross education costs for the year, before college accounts pay
+    pub education_expense_total: Table,
+    /// tax penalties charged in a year (included in tax_burden)
+    pub penalty: Table,
+    /// total value of all college accounts
+    pub college: Table,
+    /// total outstanding loan and mortgage balances
+    pub debt: Table,
+    /// total value of homes
+    pub home_value: Table,
+    /// cash + savings + hsa + college + homes - debt
+    pub net_worth: Table,
+}
+
+/// Headline results of a projection
+#[derive(Debug, Default, Clone, Serialize, PartialEq)]
+pub struct PlanSummary {
+    /// First year the cash balance is negative, if it ever is
+    pub first_negative_cash_year: Option<u32>,
+    /// First year savings and retirement accounts are empty after holding money
+    pub savings_depleted_year: Option<u32>,
+    /// Final simulated year
+    pub end_year: u32,
+    /// Cash at the end of the plan
+    pub end_cash: f64,
+    /// Savings and retirement balances at the end of the plan
+    pub end_savings: f64,
+    /// Net worth at the end of the plan
+    pub end_net_worth: f64,
+    /// Largest savings and retirement total reached
+    pub peak_savings: f64,
+    /// The year that peak was reached
+    pub peak_savings_year: u32,
+    /// Tax paid over the whole plan
+    pub lifetime_tax: f64,
+    /// Income received over the whole plan
+    pub lifetime_income: f64,
+}
+
+impl PlanSummary {
+    /// True when the plan never runs out of cash
+    pub fn is_funded(&self) -> bool {
+        self.first_negative_cash_year.is_none()
+    }
 }
 
 impl YearlyTotals {
@@ -97,6 +147,13 @@ impl YearlyTotals {
                 self.ssa_taxable.insert(year, 0_f64);
                 self.shortfall.insert(year, 0_f64);
                 self.withdrawal_pool.insert(year, 0_f64);
+                self.education_expense.insert(year, 0_f64);
+                self.education_expense_total.insert(year, 0_f64);
+                self.penalty.insert(year, 0_f64);
+                self.college.insert(year, 0_f64);
+                self.debt.insert(year, 0_f64);
+                self.home_value.insert(year, 0_f64);
+                self.net_worth.insert(year, 0_f64);
                 if pull_value_forward {
                     // net rolls over year to year (savings & hsa totals are
                     // recomputed from account balances by the runner instead)
@@ -125,6 +182,13 @@ impl YearlyTotals {
                 self.income.update(year, update.income);
                 self.earned_income.update(year, update.earned_income);
                 self.ssa_benefit.update(year, update.ssa_benefit);
+                self.education_expense
+                    .update(year, update.education_expense);
+                if update.education_expense > 0.0 {
+                    self.education_expense_total
+                        .update(year, update.education_expense);
+                }
+                self.penalty.update(year, update.penalty);
             }
             false => {
                 error!("Updating a year that does not exist.  Previous values not pulled forward");
@@ -178,7 +242,13 @@ impl YearlyTotals {
                 .healthcare_expense
                 .get(year)
                 .unwrap_or_default()
-                .max(0_f64);
+                .max(0_f64)
+            + self
+                .education_expense
+                .get(year)
+                .unwrap_or_default()
+                .max(0_f64)
+            + self.penalty.get(year).unwrap_or_default();
         let tax = settings.tax_with_ssa(
             year,
             self.ordinary_before_ssa(year),
@@ -196,11 +266,7 @@ impl YearlyTotals {
     /// from pretax contributions) can offset other income for the year but a
     /// negative total does not produce a refund.
     pub fn pay_income_tax_from_net(&mut self, year: u32, settings: &Settings) {
-        let tax_burden = settings.income_tax(
-            year,
-            self.income_taxable.get(year).unwrap_or_default(),
-            self.capital_gains.get(year).unwrap_or_default(),
-        );
+        let tax_burden = self.total_tax(year, settings);
         // log what income was after paying taxes
         self.tax_burden.insert(year, tax_burden);
 
@@ -223,14 +289,18 @@ impl YearlyTotals {
         if taxable {
             self.income_taxable.update(year, amount);
             self.settle_ssa_tax(year, settings);
-            let tax = settings.income_tax(
-                year,
-                self.income_taxable.get(year).unwrap_or_default(),
-                self.capital_gains.get(year).unwrap_or_default(),
-            );
+            let tax = self.total_tax(year, settings);
             let already_paid = self.tax_burden.insert(year, tax).unwrap_or_default();
             self.net.update(year, already_paid - tax);
         }
+    }
+    /// Income tax, capital-gains tax and penalties due on the year's totals
+    fn total_tax(&self, year: u32, settings: &Settings) -> f64 {
+        settings.income_tax(
+            year,
+            self.income_taxable.get(year).unwrap_or_default(),
+            self.capital_gains.get(year).unwrap_or_default(),
+        ) + self.penalty.get(year).unwrap_or_default()
     }
     /// Move cash out of net into a savings account (the amount is not an
     /// expense: it stays part of the household's assets)
@@ -249,6 +319,103 @@ impl YearlyTotals {
                 .update(year, -self.healthcare_expense.get(year).unwrap_or_default());
             self.healthcare_expense.insert(year, 0_f64);
         }
+    }
+
+    /// Pay education costs that no college account covered
+    pub fn pay_education_expenses_from_net(&mut self, year: u32) {
+        let outstanding = self.education_expense.get(year).unwrap_or_default();
+        if outstanding > 0_f64 {
+            self.net.update(year, -outstanding);
+            self.education_expense.insert(year, 0_f64);
+        }
+    }
+    /// Record the year-end balance sheet and the net worth it implies.
+    /// Call after the savings and hsa totals have been set.
+    pub fn set_balance_sheet(&mut self, year: u32, college: f64, debt: f64, home_value: f64) {
+        self.college.insert(year, college);
+        self.debt.insert(year, debt);
+        self.home_value.insert(year, home_value);
+        let net_worth = self.net.get(year).unwrap_or_default()
+            + self.saving.get(year).unwrap_or_default()
+            + self.hsa.get(year).unwrap_or_default()
+            + college
+            + home_value
+            - debt;
+        self.net_worth.insert(year, net_worth);
+    }
+    /// Headline results: does the money last, and what is left
+    pub fn summary(&self) -> PlanSummary {
+        let mut summary = PlanSummary {
+            first_negative_cash_year: self
+                .net
+                .iter()
+                .find(|(_, cash)| *cash < -0.5)
+                .map(|(year, _)| year),
+            lifetime_tax: self.tax_burden.values().iter().sum(),
+            lifetime_income: self.income.values().iter().sum(),
+            ..Default::default()
+        };
+        let mut had_savings = false;
+        for (year, saving) in self.saving.iter() {
+            if saving > summary.peak_savings {
+                summary.peak_savings = saving;
+                summary.peak_savings_year = year;
+            }
+            if saving > 0.5 {
+                had_savings = true;
+            } else if had_savings && summary.savings_depleted_year.is_none() {
+                summary.savings_depleted_year = Some(year);
+            }
+        }
+        if let Some(year) = self.years().last().copied() {
+            summary.end_year = year;
+            summary.end_cash = self.net.get(year).unwrap_or_default();
+            summary.end_savings = self.saving.get(year).unwrap_or_default();
+            summary.end_net_worth = self.net_worth.get(year).unwrap_or_default();
+        }
+        summary
+    }
+    /// The year-by-year totals as CSV text, one row per simulated year
+    pub fn to_csv(&self) -> String {
+        let columns: [(&str, &Table); 19] = [
+            ("income", &self.income),
+            ("earned_income", &self.earned_income),
+            ("social_security", &self.ssa_benefit),
+            ("social_security_taxable", &self.ssa_taxable),
+            ("taxable_income", &self.income_taxable),
+            ("capital_gains", &self.capital_gains),
+            ("tax", &self.tax_burden),
+            ("penalties", &self.penalty),
+            ("expenses", &self.expense),
+            ("healthcare", &self.healthcare_expense_total),
+            ("education", &self.education_expense_total),
+            ("cost_of_living", &self.col),
+            ("cash", &self.net),
+            ("savings", &self.saving),
+            ("hsa", &self.hsa),
+            ("college", &self.college),
+            ("home_value", &self.home_value),
+            ("debt", &self.debt),
+            ("net_worth", &self.net_worth),
+        ];
+        let mut out = String::from("year");
+        for (name, _) in &columns {
+            out.push(',');
+            out.push_str(name);
+        }
+        out.push('\n');
+        for year in self.years() {
+            out.push_str(&year.to_string());
+            for (_, table) in &columns {
+                out.push_str(&format!(",{:.2}", table.get(year).unwrap_or_default()));
+            }
+            out.push('\n');
+        }
+        out
+    }
+    /// Get the outstanding (not yet covered) education expense for the year
+    pub fn get_education_expense(&self, year: u32) -> f64 {
+        self.education_expense.get(year).unwrap_or_default()
     }
 
     /// Get the cost of living for the specified year
@@ -366,6 +533,61 @@ mod tests {
             totals.update(2020, *impact);
         }
         totals
+    }
+
+    #[test]
+    fn summary_reports_whether_the_money_lasts() {
+        let mut totals = YearlyTotals::new();
+        for (year, cash, saving, tax) in [
+            (2020, 1000.0, 50000.0, 100.0),
+            (2021, 500.0, 20000.0, 200.0),
+            (2022, 0.0, 0.0, 300.0),
+            (2023, -4000.0, 0.0, 0.0),
+        ] {
+            totals.add_year(year, false).unwrap();
+            totals.net.insert(year, cash);
+            totals.set_saving(year, saving);
+            totals.tax_burden.insert(year, tax);
+            totals.set_balance_sheet(year, 0.0, 1000.0, 0.0);
+        }
+        let summary = totals.summary();
+        assert_eq!(summary.first_negative_cash_year, Some(2023));
+        assert_eq!(summary.savings_depleted_year, Some(2022));
+        assert!(!summary.is_funded());
+        assert_eq!(summary.end_year, 2023);
+        assert_eq!(summary.end_cash, -4000.0);
+        assert_eq!(summary.end_net_worth, -5000.0);
+        assert_eq!(summary.peak_savings, 50000.0);
+        assert_eq!(summary.peak_savings_year, 2020);
+        assert_eq!(summary.lifetime_tax, 600.0);
+    }
+
+    #[test]
+    fn csv_has_a_header_and_a_row_per_year() {
+        let mut totals = year_with(&[YearlyImpact {
+            income: 1234.5,
+            ..Default::default()
+        }]);
+        totals.add_year(2021, true).unwrap();
+        let csv = totals.to_csv();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("year,income,earned_income,"));
+        assert!(lines[0].ends_with(",net_worth"));
+        assert!(lines[1].starts_with("2020,1234.50,"));
+        assert_eq!(lines[1].split(',').count(), lines[0].split(',').count());
+    }
+
+    #[test]
+    fn penalties_are_part_of_the_tax_bill() {
+        let mut totals = year_with(&[YearlyImpact {
+            income_taxable: 1000.0,
+            penalty: 50.0,
+            ..Default::default()
+        }]);
+        totals.pay_income_tax_from_net(2020, &test_settings_values());
+        // 20% of 1000 plus the 50 penalty
+        assert_eq!(totals.tax_burden.get(2020), Some(250.0));
     }
 
     #[test]

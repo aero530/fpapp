@@ -35,6 +35,24 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             .changed()
         {
             a["isHealthcare"] = json!(is_hc);
+            // an expense is one or the other
+            if is_hc {
+                a["isEducation"] = json!(false);
+            }
+            c = true;
+        }
+        ui.end_row();
+
+        ui.label("");
+        let mut is_edu = a["isEducation"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut is_edu, "Education expense")
+            .on_hover_text("Is this an education cost (tuition, room and board)? Education costs are paid out of college accounts first; any remainder comes out of cash.")
+            .changed()
+        {
+            a["isEducation"] = json!(is_edu);
+            if is_edu {
+                a["isHealthcare"] = json!(false);
+            }
             c = true;
         }
         ui.end_row();

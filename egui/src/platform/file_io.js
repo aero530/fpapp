@@ -30,10 +30,19 @@ const hasFileSystemAccess =
   typeof window.showOpenFilePicker === "function" &&
   typeof window.showSaveFilePicker === "function";
 
+const CSV_TYPES = [
+  {
+    description: "Spreadsheet (CSV)",
+    accept: { "text/csv": [".csv"] },
+  },
+];
+
 /// Ask the user for a plan file.
 ///
-/// Resolves to `{ name, text }`, or `null` if the user cancelled.
-export async function openJsonFile() {
+/// With `remember` set the file becomes the one "Save" writes back to; a file
+/// opened only for comparison must leave that alone.  Resolves to
+/// `{ name, text }`, or `null` if the user cancelled.
+export async function openJsonFile(remember = true) {
   if (hasFileSystemAccess) {
     let handles;
     try {
@@ -50,14 +59,39 @@ export async function openJsonFile() {
     const file = await handle.getFile();
     const text = await file.text();
     // Remember it so "Save" can write back to this very file
-    currentFile = handle;
+    if (remember) currentFile = handle;
     return { name: file.name, text };
   }
 
   const file = await pickViaInput();
   if (file === null) return null;
-  currentFile = null;
+  if (remember) currentFile = null;
   return { name: file.name, text: await file.text() };
+}
+
+/// Write a CSV report out.  Never touches the plan's own file handle.
+///
+/// Resolves to `{ name }`, or `null` if the user cancelled.
+export async function exportTextFile(suggestedName, text) {
+  if (hasFileSystemAccess) {
+    let handle;
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName,
+        types: CSV_TYPES,
+      });
+    } catch (err) {
+      if (isCancellation(err)) return null;
+      throw err;
+    }
+    const writable = await handle.createWritable();
+    await writable.write(text);
+    await writable.close();
+    return { name: handle.name };
+  }
+
+  downloadFile(suggestedName, text, "text/csv");
+  return { name: suggestedName };
 }
 
 /// Write `text` back out to the user's machine.
@@ -113,10 +147,8 @@ function pickViaInput() {
 }
 
 /// Hand the bytes to the browser as a download.
-function downloadFile(name, text) {
-  const url = URL.createObjectURL(
-    new Blob([text], { type: "application/json" }),
-  );
+function downloadFile(name, text, type = "application/json") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;

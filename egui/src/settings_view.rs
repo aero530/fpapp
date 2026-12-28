@@ -154,6 +154,21 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
     ui.strong("Cash");
     changed |= cash_rules(ui, settings, &savings_accounts, &drawable_accounts);
 
+    ui.add_space(12.0);
+    ui.separator();
+    ui.strong("Income Tax");
+    changed |= tax_rules(ui, settings);
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.strong("Spouse / Partner");
+    changed |= spouse(ui, settings);
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.strong("Rules and What-Ifs");
+    changed |= rules(ui, settings);
+
     if changed {
         app.dirty = true;
     }
@@ -164,14 +179,270 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
     let age_die = app.data["settings"]["ageDie"].as_u64().unwrap_or(90) as u32;
     ui.add_space(12.0);
     ui.separator();
+    let spouse = &app.data["settings"]["spouse"];
+    let spouse_end = spouse["yearBorn"]
+        .as_u64()
+        .map(|born| (born as u32).saturating_add(spouse["ageDie"].as_u64().unwrap_or(0) as u32));
+    let end_year = year_born
+        .saturating_add(age_die)
+        .max(spouse_end.unwrap_or(0));
     ui.horizontal(|ui| {
         ui.label(format!(
             "Retire in: {}",
             year_born.saturating_add(age_retire)
         ));
         ui.separator();
-        ui.label(format!("End year: {}", year_born.saturating_add(age_die)));
+        ui.label(format!("End year: {}", end_year));
     });
+}
+
+const TAX_MODE_OPTIONS: &[(&str, &str)] = &[
+    ("flat", "Flat rates (above)"),
+    ("brackets", "Federal brackets"),
+];
+
+const FILING_STATUS_OPTIONS: &[(&str, &str)] = &[
+    ("single", "Single"),
+    ("married_joint", "Married filing jointly"),
+];
+
+/// Flat rates or federal brackets, and the filing status the brackets use.
+fn tax_rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    // plans written before these settings existed have no values yet
+    if settings["taxMode"].is_null() {
+        settings["taxMode"] = json!("flat");
+    }
+    if settings["filingStatus"].is_null() {
+        settings["filingStatus"] = json!("single");
+    }
+    egui::Grid::new("tax_grid")
+        .num_columns(2)
+        .spacing([12.0, 5.0])
+        .min_col_width(200.0)
+        .show(ui, |ui| {
+            changed |= widgets::combo_field(
+                ui,
+                "Work Out Tax Using:",
+                settings,
+                "taxMode",
+                TAX_MODE_OPTIONS,
+                "settings_tax_mode",
+                "Flat rates — the two rates at the top of this page, applied to every dollar\n\
+                 Federal brackets — the 2025 federal brackets, standard deduction and capital-gains tiers for your filing status, raised with inflation each year. The flat rates are then not used. State tax is not included.",
+            );
+            ui.end_row();
+            changed |= widgets::combo_field(
+                ui,
+                "Filing Status:",
+                settings,
+                "filingStatus",
+                FILING_STATUS_OPTIONS,
+                "settings_filing_status",
+                "Sets the brackets and standard deduction, and the Social Security thresholds offered below",
+            );
+            ui.end_row();
+
+            ui.label("");
+            let status = if settings["filingStatus"].as_str() == Some("married_joint") {
+                accounts::FilingStatus::MarriedJoint
+            } else {
+                accounts::FilingStatus::Single
+            };
+            let (low, high) = status.ssa_breakpoints();
+            let ssa = &mut settings["ssa"];
+            let matches = ssa["breakpoints"]["low"].as_f64() == Some(low)
+                && ssa["breakpoints"]["high"].as_f64() == Some(high);
+            if ui
+                .add_enabled(
+                    !matches,
+                    egui::Button::new("Use Social Security thresholds for this status"),
+                )
+                .on_hover_text(format!(
+                    "Set the SSA breakpoints above to the federal thresholds for this filing status: ${:.0} and ${:.0}",
+                    low, high
+                ))
+                .clicked()
+            {
+                ssa["breakpoints"]["low"] = json!(low);
+                ssa["breakpoints"]["high"] = json!(high);
+                changed = true;
+            }
+            ui.end_row();
+        });
+    changed
+}
+
+/// The second member of the household.
+fn spouse(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    let mut has_spouse = settings["spouse"].is_object();
+    if ui
+        .checkbox(&mut has_spouse, "Plan for two people")
+        .on_hover_text(
+            "Adds a spouse or partner with their own birth year, retirement age and life expectancy. The plan then runs until the later of the two deaths, accounts can be marked as theirs, and the spouseRetire / spouseDie year keywords become available.",
+        )
+        .changed()
+    {
+        settings["spouse"] = if has_spouse {
+            json!({
+                "yearBorn": settings["yearBorn"].as_u64().unwrap_or(1980),
+                "ageRetire": settings["ageRetire"].as_u64().unwrap_or(65),
+                "ageDie": settings["ageDie"].as_u64().unwrap_or(90),
+            })
+        } else {
+            serde_json::Value::Null
+        };
+        changed = true;
+    }
+    if has_spouse && settings["spouse"].is_object() {
+        let spouse = &mut settings["spouse"];
+        egui::Grid::new("spouse_grid")
+            .num_columns(2)
+            .spacing([12.0, 5.0])
+            .min_col_width(200.0)
+            .show(ui, |ui| {
+                changed |= widgets::u32_field(
+                    ui,
+                    "Spouse Year Born:",
+                    spouse,
+                    "yearBorn",
+                    1850..=2200,
+                    "The year your spouse was born",
+                );
+                ui.end_row();
+                changed |= widgets::u32_field(
+                    ui,
+                    "Spouse Age at Retire:",
+                    spouse,
+                    "ageRetire",
+                    0..=130,
+                    "The age at which your spouse plans to retire — sets the spouseRetire variable",
+                );
+                ui.end_row();
+                changed |= widgets::u32_field(
+                    ui,
+                    "Spouse Age at Death:",
+                    spouse,
+                    "ageDie",
+                    0..=130,
+                    "The age used as the end of your spouse's plan — sets the spouseDie variable",
+                );
+                ui.end_row();
+            });
+    }
+    changed
+}
+
+/// Age-based account rules, the Social Security what-if and the
+/// variable-return analysis settings.
+fn rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    if !settings["rules"].is_object() {
+        settings["rules"] = json!({ "rmd": false, "earlyWithdrawalPenalty": false });
+    }
+    if !settings["monteCarlo"].is_object() {
+        settings["monteCarlo"] = json!({ "trials": 500, "volatilityRatio": 2.0 });
+    }
+
+    let rules = &mut settings["rules"];
+    let mut rmd = rules["rmd"].as_bool().unwrap_or(false);
+    if ui
+        .checkbox(&mut rmd, "Required minimum distributions")
+        .on_hover_text(
+            "From age 73 (75 if born in 1960 or later), force each Traditional retirement account to withdraw at least its balance divided by the IRS life-expectancy factor, whatever its withdrawal settings say",
+        )
+        .changed()
+    {
+        rules["rmd"] = json!(rmd);
+        changed = true;
+    }
+    let mut penalty = rules["earlyWithdrawalPenalty"].as_bool().unwrap_or(false);
+    if ui
+        .checkbox(&mut penalty, "Early-withdrawal penalty")
+        .on_hover_text(
+            "Charge 10% on scheduled withdrawals from Traditional retirement accounts before the owner is 59½ (60 in whole years)",
+        )
+        .changed()
+    {
+        rules["earlyWithdrawalPenalty"] = json!(penalty);
+        changed = true;
+    }
+
+    let ssa = &mut settings["ssa"];
+    let mut cut = !ssa["benefitCutYear"].is_null();
+    if ui
+        .checkbox(&mut cut, "Social Security benefit cut")
+        .on_hover_text(
+            "A what-if for the trust-fund shortfall: reduce every Social Security benefit by a percentage from a chosen year on",
+        )
+        .changed()
+    {
+        if cut {
+            ssa["benefitCutYear"] = json!(2034);
+            ssa["benefitCutPercent"] = json!(20.0);
+        } else {
+            ssa["benefitCutYear"] = serde_json::Value::Null;
+            ssa["benefitCutPercent"] = json!(0.0);
+        }
+        changed = true;
+    }
+
+    egui::Grid::new("rules_grid")
+        .num_columns(2)
+        .spacing([12.0, 5.0])
+        .min_col_width(200.0)
+        .show(ui, |ui| {
+            if cut {
+                let ssa = &mut settings["ssa"];
+                changed |= widgets::u32_field(
+                    ui,
+                    "Benefit Cut From Year:",
+                    ssa,
+                    "benefitCutYear",
+                    1850..=2200,
+                    "The first year benefits are reduced",
+                );
+                ui.end_row();
+                ui.label("Benefit Cut (%):")
+                    .on_hover_text("How much of each benefit is lost");
+                let mut v = ssa["benefitCutPercent"].as_f64().unwrap_or(0.0);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut v)
+                            .speed(0.5)
+                            .range(0.0..=100.0)
+                            .clamp_existing_to_range(false),
+                    )
+                    .changed()
+                {
+                    ssa["benefitCutPercent"] = json!(v);
+                    changed = true;
+                }
+                ui.end_row();
+            }
+
+            let monte_carlo = &mut settings["monteCarlo"];
+            changed |= widgets::u32_field(
+                ui,
+                "Monte Carlo Runs:",
+                monte_carlo,
+                "trials",
+                10..=5000,
+                "How many randomised runs the Monte Carlo analysis on the dashboard makes",
+            );
+            ui.end_row();
+            changed |= widgets::f64_field(
+                ui,
+                "Monte Carlo Volatility (x return):",
+                monte_carlo,
+                "volatilityRatio",
+                0.05,
+                "How much each account's return varies from year to year, as a multiple of its expected return: at 2, an account expecting 7% swings with a standard deviation of 14% and one expecting 2% with 4%",
+            );
+            ui.end_row();
+        });
+    changed
 }
 
 /// The rules that reconcile the cash balance with savings each year.

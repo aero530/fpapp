@@ -2,7 +2,7 @@
 
 Reviewed 2026-12-27 at commit `e65a16d` (`main`). Focus: business logic in the `accounts` simulation engine, with a detailed check of the Social Security calculations.
 
-> **Status:** every finding below was fixed on branch `review-fixes-and-features`, with one exception — T1 (flat tax) is a documented simplification addressed by feature F3. The report is kept as written, as the record of what was found; the figures describe the code at `e65a16d`. See "Resolution" at the end.
+> **Status:** every finding below was fixed on branch `review-fixes-and-features`, and all twelve suggested features (F1–F12) were then added on the same branch. The report is kept as written, as the record of what was found; the figures describe the code at `e65a16d`. See "Resolution" and "Features added" at the end.
 
 ## Summary
 
@@ -285,3 +285,24 @@ The suite is good at regression coverage and weak at whole-plan correctness.
 | U1 | Unsaved-changes indicator and a confirmation before New, Open or closing the window. |
 | U2–U4 | Dollar fields clamp at zero; the history table refuses duplicate years and defaults to the current year; all warnings are reachable. |
 | Tests | Golden values for the sample plan, household SSA cases, a cash/balance reconciliation invariant, and amortisation checked against a standard schedule. |
+
+---
+
+## Features added
+
+| # | What was built | Known limits |
+|---|---|---|
+| F1 | SSA accounts take an optional claiming age and full retirement age; `base` is then the full-retirement-age benefit and the statutory early / delayed factor is applied. Linking two SSA accounts adds the spousal top-up and the survivor step-up. Linking an income account applies the earnings test. | Whole years of age. Spousal and survivor benefits are "the larger of the two". Withheld benefits are not repaid after full retirement age. |
+| F2 | Settings: benefit cut percentage from a chosen year. | One cut, applied to every benefit. |
+| F3 | Settings: tax by flat rates or by 2025 federal brackets, standard deduction and capital-gains tiers for the filing status, indexed by inflation. A button sets the SSA thresholds for the status. | Federal only: no state tax, FICA, itemising, credits or age-65 deduction. T1 is resolved by this. |
+| F4 | Dashboard "Today's dollars" toggle deflates every chart and the summary to `yearStart` dollars. | Dashboard only; account charts and the CSV stay nominal. |
+| F5 | Retirement accounts: contribution limit with catch-up from 50, required minimum distributions (Uniform Lifetime Table, start age 73 or 75), 10% early-withdrawal penalty, and a yearly conversion to another retirement account, taxed when it leaves a Traditional account. HSA: combined limit with catch-up from 55. | The penalty covers scheduled withdrawals, not those made by the cover-shortfall rule. Limits are user-entered and rise with plan inflation. |
+| F6 | `YearlyTotals::summary()` and a plan-health box at the top of the dashboard. | |
+| F7 | `run_monte_carlo`: seeded, reproducible runs with one market shock per year; success rate and 10th / 50th / 90th percentile bands on the dashboard. | Normal, independent yearly returns; all accounts move together; inflation and spending do not vary. |
+| F8 | Dashboard "Compare With..." overlays a second plan file as dashed lines without disturbing the open plan. | One comparison at a time. |
+| F9 | Settings: optional spouse with their own birth year, retirement age and end age. The plan runs to the later death; accounts have an owner; new year keywords `spouseRetire` and `spouseDie`. | Two people. Expenses do not change automatically at the first death. |
+| F10 | Net-worth, debt, home-value and college totals each year, with a dashboard chart. | Homes are those entered on a Mortgage account. |
+| F11 | Expenses can be marked as education; College accounts pay them first (new withdrawal type "Pay Education Expenses") and cash pays the rest. | Non-qualified withdrawals are not modelled. |
+| F12 | New account type for one-off windfalls and purchases; "Export CSV..." writes the year-by-year totals. | |
+
+The sample plan now uses a spouse, linked Social Security accounts with a claiming age, an education expense paid from the 529, and a one-off purchase. Verification after the features: `cargo test --workspace` (accounts 164, UI 25), `cargo clippy --workspace --all-targets -- -D warnings` and the wasm32 clippy build are clean.

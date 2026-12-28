@@ -3,6 +3,22 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::inputs::fixed_with_inflation;
+
+/// A yearly transfer to another retirement account: a Roth conversion when
+/// it moves pre-tax money into a Roth account
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversion {
+    /// The account (uuid) that receives the money
+    pub to: String,
+    /// Amount to move each year [in today's dollars]
+    pub amount: f64,
+    /// First calendar year of the conversions
+    pub start: YearInput,
+    /// Last calendar year of the conversions
+    pub end: YearInput,
+}
 
 /// Generic retirement account type applicable for 401K, Roth IRA, IRA, etc.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -44,6 +60,19 @@ pub struct Retirement {
     income_link: Option<String>,
     /// Percent of your contribution that your employer matches
     matching: Option<EmployerMatch>,
+    /// Whose account this is: sets the age used for catch-up contributions,
+    /// required distributions and the early-withdrawal penalty
+    #[serde(default)]
+    owner: Owner,
+    /// Yearly limit on your own contributions [in today's dollars]
+    #[serde(default)]
+    contribution_limit: Option<f64>,
+    /// Extra contribution allowed from age 50 [in today's dollars]
+    #[serde(default)]
+    catch_up: Option<f64>,
+    /// Yearly transfer to another retirement account (a Roth conversion)
+    #[serde(default)]
+    conversion: Option<Conversion>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -53,6 +82,12 @@ pub struct Retirement {
     /// Calculated date values as a year based on input values
     #[serde(skip)]
     dates: Dates,
+    /// Years the conversion runs for, resolved in init
+    #[serde(skip)]
+    conversion_years: Option<YearRange>,
+    /// This year's conversion, waiting for the runner to deliver it
+    #[serde(skip)]
+    pending_transfer: Option<(String, f64)>,
 }
 
 impl Account for Retirement {
@@ -76,6 +111,32 @@ impl Account for Retirement {
             )?;
             require_non_negative(employer_match.limit.value(settings), "employer match limit")?;
         }
+        if let Some(limit) = self.contribution_limit {
+            require_non_negative(limit, "contribution limit")?;
+        }
+        if let Some(catch_up) = self.catch_up {
+            require_non_negative(catch_up, "catch-up contribution")?;
+        }
+        if self.withdrawal_type == WithdrawalOptions::EducationExpenses {
+            return Err(Error::config(
+                "the 'education expenses' withdrawal type is only for college accounts",
+            ));
+        }
+        self.conversion_years = match &self.conversion {
+            Some(conversion) => {
+                require_non_negative(conversion.amount, "conversion amount")?;
+                Some(YearRange {
+                    start: conversion
+                        .start
+                        .value(settings, linked_dates, YearEvalType::StartOut),
+                    end: conversion
+                        .end
+                        .value(settings, linked_dates, YearEvalType::EndOut),
+                })
+            }
+            None => None,
+        };
+        self.pending_transfer = None;
         self.table.validate_non_negative()?;
         self.analysis = SavingsTables::new(
             &self.table,
@@ -146,6 +207,20 @@ impl Account for Retirement {
         }
         taken
     }
+    fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
+        if self.analysis.value.get(year).is_none() {
+            self.analysis.add_year(year, true)?;
+        }
+        self.analysis.contributions.update(year, amount);
+        self.analysis.value.update(year, amount);
+        Ok(())
+    }
+    fn transfer_target(&self) -> Option<String> {
+        self.conversion.as_ref().map(|c| c.to.clone())
+    }
+    fn take_transfer(&mut self) -> Option<(String, f64)> {
+        self.pending_transfer.take()
+    }
     fn simulate(
         &mut self,
         year: u32,
@@ -167,10 +242,12 @@ impl Account for Retirement {
         }
 
         let opening_balance = self.analysis.value.get(year).unwrap();
+        let age = settings.age_of(self.owner, year);
+        let traditional = self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed;
 
         // Calculate earnings
-        result.earning =
-            self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
+        result.earning = self.analysis.value.get(year).unwrap()
+            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
 
         // Add earnings to earnings and value tables
         self.analysis.earnings.insert(year, result.earning);
@@ -184,6 +261,19 @@ impl Account for Retirement {
                 year,
                 settings,
             );
+            // Statutory limit on your own contributions, with the catch-up
+            // allowance from age 50
+            if let Some(limit) = self.contribution_limit {
+                let catch_up = if age >= rules::RETIREMENT_CATCH_UP_AGE {
+                    self.catch_up.unwrap_or_default()
+                } else {
+                    0_f64
+                };
+                result.contribution =
+                    result
+                        .contribution
+                        .min(fixed_with_inflation(limit + catch_up, year, settings));
+            }
 
             if let Some(employer_match) = &self.matching {
                 // Employer matching requires a linked income account to compute contribution%.
@@ -243,9 +333,49 @@ impl Account for Retirement {
             );
         }
 
+        // Required minimum distribution: the prior year-end balance divided
+        // by the IRS distribution period, whatever the withdrawal strategy
+        // (and whether or not the account's withdrawals have started)
+        if settings.rules.rmd
+            && traditional
+            && age >= rules::rmd_start_age(settings.year_born_of(self.owner))
+        {
+            let required = (opening_balance / rules::rmd_divisor(age))
+                .min(self.analysis.value.get(year).unwrap_or_default());
+            result.withdrawal = result.withdrawal.max(required);
+        }
+
+        // Withdrawals before 59½ are penalised
+        let penalty = if settings.rules.early_withdrawal_penalty
+            && traditional
+            && age < rules::EARLY_WITHDRAWAL_AGE
+        {
+            result.withdrawal * rules::EARLY_WITHDRAWAL_PENALTY
+        } else {
+            0_f64
+        };
+
         // Add withdrawal to withdrawal table and subtract from value tables
         self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
+
+        // Conversion: move money to another retirement account.  It leaves
+        // this account now and the runner deposits it in the target at
+        // year-end; it is never cash.  Conversions are not penalised.
+        let mut converted = 0_f64;
+        self.pending_transfer = None;
+        if let (Some(conversion), Some(years)) = (&self.conversion, self.conversion_years)
+            && years.contains(year)
+        {
+            converted = fixed_with_inflation(conversion.amount, year, settings)
+                .min(self.analysis.value.get(year).unwrap_or_default())
+                .max(0_f64);
+            if converted > 0_f64 {
+                self.analysis.withdrawals.update(year, converted);
+                self.analysis.value.update(year, -converted);
+                self.pending_transfer = Some((conversion.to.clone(), converted));
+            }
+        }
 
         // Contributions always count as an expense (they are subtracted from
         // net for the year); the tax status determines how contributions,
@@ -258,8 +388,9 @@ impl Account for Retirement {
             // Paid with taxed income, earnings are taxed in the year earned as ordinary income
             TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning, 0_f64),
             // Paid with pretax income (a deduction) and taxed in year of use as income (401k/IRA)
+            // (401k/IRA) — a conversion out of it is taxed the same way
             TaxStatus::ContributePretaxTaxedWhenUsed => {
-                (result.withdrawal - result.contribution, 0_f64)
+                (result.withdrawal + converted - result.contribution, 0_f64)
             }
             // Paid with pretax income and not taxed as income
             TaxStatus::ContributePretaxUntaxedWhenUsed => (0_f64 - result.contribution, 0_f64),
@@ -272,6 +403,7 @@ impl Account for Retirement {
             income_taxable,
             capital_gains,
             income: result.withdrawal,
+            penalty,
             ..Default::default()
         })
     }
@@ -303,9 +435,15 @@ mod tests {
             tax_status: TaxStatus::ContributePretaxTaxedWhenUsed,
             income_link: Some("income-uuid".into()),
             matching,
+            owner: Owner::Primary,
+            contribution_limit: None,
+            catch_up: None,
+            conversion: None,
             notes: None,
             analysis: SavingsTables::default(),
             dates: Dates::default(),
+            conversion_years: None,
+            pending_transfer: None,
         }
     }
 
@@ -384,5 +522,191 @@ mod tests {
         let impact = account.simulate(2000, &totals, &settings, None).unwrap();
         assert_approx_eq!(f64, impact.capital_gains, 1000.0);
         assert_approx_eq!(f64, impact.income_taxable, 0.0);
+    }
+
+    /// A traditional account holding 10000 with no contributions or growth,
+    /// and settings without inflation
+    fn idle_account() -> (Retirement, Settings) {
+        let mut account = test_account(None);
+        account.contribution_type = ContributionOptions::Fixed;
+        account.contribution_value = 0.0;
+        let settings = Settings {
+            inflation_base: 0.0,
+            ..test_settings_values()
+        };
+        (account, settings)
+    }
+
+    #[test]
+    fn contributions_stop_at_the_limit_with_catch_up_from_50() {
+        let (mut account, settings) = idle_account();
+        account.contribution_value = 50000.0;
+        account.end_in = YearInput::ConstantInt(2040);
+        account.contribution_limit = Some(3000.0);
+        account.catch_up = Some(1000.0);
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        // born 1980: 49 in 2029, 50 in 2030
+        let impact = account.simulate(2029, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 3000.0);
+        let impact = account.simulate(2030, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 4000.0);
+    }
+
+    #[test]
+    fn contribution_limit_rises_with_inflation() {
+        let (mut account, _) = idle_account();
+        let settings = test_settings_values(); // 5% inflation from 2000
+        account.contribution_value = 50000.0;
+        account.contribution_limit = Some(3000.0);
+        account.init(None, &settings).unwrap();
+        let impact = account
+            .simulate(2010, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_approx_eq!(f64, impact.expense, 4886.684, epsilon = 0.001);
+    }
+
+    #[test]
+    fn required_distributions_start_at_75_for_those_born_in_1980() {
+        let (mut account, mut settings) = idle_account();
+        settings.rules.rmd = true;
+        // no withdrawals of its own, and outside its withdrawal window
+        account.start_out = YearInput::ConstantInt(2079);
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        let impact = account.simulate(2054, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 0.0);
+        // age 75: 10000 / 24.6
+        let impact = account.simulate(2055, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 406.504, epsilon = 0.001);
+        assert_approx_eq!(f64, impact.income_taxable, 406.504, epsilon = 0.001);
+        // age 76: the reduced balance / 23.7
+        let impact = account.simulate(2056, &totals, &settings, None).unwrap();
+        assert_approx_eq!(
+            f64,
+            impact.income,
+            (10000.0 - 406.504) / 23.7,
+            epsilon = 0.001
+        );
+    }
+
+    #[test]
+    fn required_distributions_do_not_apply_to_roth_or_reduce_larger_withdrawals() {
+        let (mut roth, mut settings) = idle_account();
+        settings.rules.rmd = true;
+        roth.tax_status = TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed;
+        roth.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        let impact = roth.simulate(2055, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 0.0);
+
+        let (mut account, _) = idle_account();
+        account.withdrawal_type = WithdrawalOptions::Fixed;
+        account.withdrawal_value = 2000.0;
+        account.init(None, &settings).unwrap();
+        let impact = account.simulate(2055, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 2000.0);
+
+        // and nothing is forced when the rule is switched off
+        let (mut account, settings) = idle_account();
+        account.init(None, &settings).unwrap();
+        let impact = account.simulate(2055, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 0.0);
+    }
+
+    #[test]
+    fn early_withdrawals_are_penalised_until_60() {
+        let (mut account, mut settings) = idle_account();
+        settings.rules.early_withdrawal_penalty = true;
+        account.withdrawal_type = WithdrawalOptions::Fixed;
+        account.withdrawal_value = 1000.0;
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        // age 50
+        let impact = account.simulate(2030, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.penalty, 100.0);
+        // age 60
+        let impact = account.simulate(2040, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.penalty, 0.0);
+
+        // Roth withdrawals are not penalised (contributions come out first)
+        let (mut roth, _) = idle_account();
+        roth.tax_status = TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed;
+        roth.withdrawal_type = WithdrawalOptions::Fixed;
+        roth.withdrawal_value = 1000.0;
+        roth.init(None, &settings).unwrap();
+        let impact = roth.simulate(2030, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.penalty, 0.0);
+    }
+
+    #[test]
+    fn conversion_leaves_the_account_and_is_taxed_but_is_not_cash() {
+        let (mut account, mut settings) = idle_account();
+        settings.rules.early_withdrawal_penalty = true;
+        account.conversion = Some(Conversion {
+            to: "roth-uuid".into(),
+            amount: 2000.0,
+            start: YearInput::ConstantInt(2000),
+            end: YearInput::ConstantInt(2001),
+        });
+        account.init(None, &settings).unwrap();
+        assert_eq!(account.transfer_target(), Some("roth-uuid".into()));
+        let totals = YearlyTotals::new();
+        let impact = account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income_taxable, 2000.0);
+        assert_approx_eq!(f64, impact.income, 0.0);
+        assert_approx_eq!(f64, impact.penalty, 0.0);
+        assert_approx_eq!(f64, account.get_value(2000).unwrap(), 8000.0);
+        assert_eq!(account.take_transfer(), Some(("roth-uuid".into(), 2000.0)));
+        assert_eq!(account.take_transfer(), None);
+        // outside the conversion years nothing moves
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        account.take_transfer();
+        let impact = account.simulate(2002, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income_taxable, 0.0);
+        assert_eq!(account.take_transfer(), None);
+        assert_approx_eq!(f64, account.get_value(2002).unwrap(), 6000.0);
+    }
+
+    #[test]
+    fn conversion_is_capped_by_the_balance() {
+        let (mut account, settings) = idle_account();
+        account.conversion = Some(Conversion {
+            to: "roth-uuid".into(),
+            amount: 25000.0,
+            start: YearInput::ConstantInt(2000),
+            end: YearInput::ConstantInt(2010),
+        });
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_eq!(account.take_transfer(), Some(("roth-uuid".into(), 10000.0)));
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        assert_eq!(account.take_transfer(), None);
+    }
+
+    #[test]
+    fn deposit_adds_to_the_balance() {
+        let (mut account, settings) = idle_account();
+        account.init(None, &settings).unwrap();
+        account
+            .simulate(2000, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        account.deposit(2000, 2500.0).unwrap();
+        assert_approx_eq!(f64, account.get_value(2000).unwrap(), 12500.0);
+    }
+
+    #[test]
+    fn returns_follow_the_years_market_shock() {
+        let (mut account, mut settings) = idle_account();
+        account.yearly_return = PercentInput::ConstantFloat(5.0);
+        settings.return_shocks.insert(2000, 1.0); // +1 sd: 5% + 2 x 5%
+        settings.return_shocks.insert(2001, -1.0); // -1 sd: 5% - 2 x 5%
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, account.get_value(2000).unwrap(), 11500.0);
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, account.get_value(2001).unwrap(), 11500.0 * 0.95);
     }
 }

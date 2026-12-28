@@ -78,7 +78,7 @@ Click **⚙ Settings** in the sidebar to configure the global parameters that ap
 | **Age at Retire** | The age at which you plan to retire. Sets the `yearRetire` reference used in account date fields. |
 | **Age at Death** | The age used as the end of the simulation. Sets `yearDie`. |
 
-The derived values **Retire in** and **End year** are shown below the form for quick reference.
+The derived values **Retire in** and **End year** are shown at the bottom of the page for quick reference. When you plan for two people, the End year is the later of the two deaths.
 
 ### Tax and inflation
 
@@ -88,6 +88,8 @@ The derived values **Retire in** and **End year** are shown below the form for q
 | **Capital Gains Tax Rate (%)** | Rate applied to investment earnings in taxable accounts. |
 | **Inflation Rate (%)** | Expected annual inflation, used when any account input is set to *Fixed + Inflation*. |
 | **Retirement Cost of Living (%)** | Your expected spending in retirement as a percentage of pre-retirement spending. `80` means you expect to spend 80 cents for every dollar you spend today. Applies to expenses that have *Scales with retirement cost-of-living* checked. |
+
+The two tax rates are used when **Work Out Tax Using** (under *Income Tax*, below) is set to *Flat rates*.
 
 ### Social Security (SSA)
 
@@ -113,7 +115,35 @@ Everything you earn lands in a cash balance, and everything you spend comes out 
 | **Cover cash shortfalls from savings** | When a year's spending is more than its income, withdraw the difference (plus any tax the withdrawal causes) from savings, bringing cash back up to the buffer. Without it, cash simply goes negative. |
 | **Shortfall order** | Shown when covering shortfalls. Accounts are drawn on from the top down; the default is Savings accounts, then Retirement accounts, each by name. Use ▲ ▼ to change it. |
 
-If cash goes negative in any year, or savings run out, a warning naming the year appears in the sidebar.
+If cash goes negative in any year, or savings run out, a warning naming the year appears in the sidebar and at the top of the Dashboard.
+
+### Income Tax
+
+| Field | Description |
+|---|---|
+| **Work Out Tax Using** | *Flat rates* applies the two rates at the top of the page to every dollar. *Federal brackets* uses the 2025 federal brackets, standard deduction and long-term capital-gains tiers for your filing status, raised with inflation each year; the flat rates are then ignored. State tax is not included in either. |
+| **Filing Status** | *Single* or *Married filing jointly*. Sets the brackets and the standard deduction. |
+| **Use Social Security thresholds for this status** | Sets the two SSA breakpoints above to the federal figures for the filing status ($25,000 / $34,000 single, $32,000 / $44,000 joint). |
+
+### Spouse / Partner
+
+Tick **Plan for two people** to add a second person with their own **Year Born**, **Age at Retire** and **Age at Death**. Then:
+
+- the plan runs until the later of the two deaths;
+- Social Security, Retirement and HSA accounts gain an **Owner** field, so age-based rules use the right person's age;
+- the year keywords `spouseRetire` and `spouseDie` become meaningful (without a spouse they are the same as `yearRetire` and `yearDie`).
+
+Household expenses and withdrawals should normally end at `yearEnd` (the last year of the plan) rather than `yearDie` (your own last year).
+
+### Rules and What-Ifs
+
+| Field | Description |
+|---|---|
+| **Required minimum distributions** | From age 73 (75 if born in 1960 or later), each Traditional retirement account must withdraw at least its previous year-end balance divided by the IRS Uniform Lifetime factor, whatever its withdrawal settings say. The withdrawal is taxed as usual. |
+| **Early-withdrawal penalty** | Charges 10% on scheduled withdrawals from Traditional retirement accounts while the owner is under 59½ (60 in whole years). Shown with the tax burden. |
+| **Social Security benefit cut** | A what-if for the trust-fund shortfall: reduces every Social Security benefit by **Benefit Cut (%)** from **Benefit Cut From Year** on. |
+| **Monte Carlo Runs** | How many randomised runs the Monte Carlo analysis on the Dashboard makes. |
+| **Monte Carlo Volatility (x return)** | How much each account's return varies from year to year, as a multiple of its expected return. At 2, an account expecting 7% has a standard deviation of 14% and one expecting 2% has 4%. |
 
 ---
 
@@ -123,7 +153,7 @@ If cash goes negative in any year, or savings run out, a warning naming the year
 
 Accounts are listed in the sidebar under their type. Click the **▸** arrow next to a type to expand it and see the accounts in that group. Click **+ Add** inside any group to create a new account of that type with default values.
 
-To delete an account, open it in the main panel and click the red **Delete** button in the top right. A confirmation dialog appears before anything is removed. Any other accounts that reference the deleted account via an Income Link will have that link cleared automatically.
+To delete an account, open it in the main panel and click the red **Delete** button in the top right. A confirmation dialog appears before anything is removed. Any other accounts that reference the deleted account (an Income Link, a linked spouse's Social Security account, a conversion target, or the cash rules) have that reference cleared automatically.
 
 ### Date fields — year input format
 
@@ -135,7 +165,7 @@ All start and end year fields accept three formats:
 | A keyword | `yearRetire` | Resolved from your settings at simulation time |
 | A keyword with an offset | `yearRetire-1`, `yearStart+5` | Keyword ± a whole number of years |
 
-Available keywords: `yearStart`, `yearRetire`, `yearDie`, and `yearEnd` (same as `yearDie`). Accounts with an Income Link also accept `incomeLink`, which copies the corresponding start or end year from the linked income account.
+Available keywords: `yearStart`, `yearRetire`, `yearDie`, `yearEnd` (the last year of the plan — the same as `yearDie` unless a spouse lives longer), `spouseRetire` and `spouseDie`. Accounts with an Income Link also accept `incomeLink`, which copies the corresponding start or end year from the linked income account.
 
 Using keywords means you only need to update the Settings page when your plans change — all accounts that reference `yearRetire` update automatically.
 
@@ -158,6 +188,24 @@ Salary, wages, or any other regular earned income.
 
 ---
 
+### One-off Events
+
+Money that arrives or leaves once: an inheritance, the sale of an asset, a new car, a roof, a wedding.
+
+| Field | Description |
+|---|---|
+| **Name** | Label shown in the sidebar and charts. |
+| **Kind** | *Purchase* (money out) or *Windfall* (money in). |
+| **Year** | The year it happens. Accepts the same formats as other year fields. |
+| **Amount ($)** | How much. |
+| **Amount is in today's dollars** | Ticked by default: the amount is raised with inflation up to the event year. Untick when the figure is already fixed in that year's dollars. |
+| **Taxed as income** | Windfalls only. Tick for a bonus or severance payment; leave unticked for an inheritance or gift. |
+| **Notes** | Free text for your own reference. |
+
+A windfall is not wages: it does not feed *% of Income* contributions.
+
+---
+
 ### Social Security (SSA)
 
 Social Security retirement benefits. Add one account per person; the taxable portion is calculated once a year across all of them, using the breakpoints in Settings.
@@ -165,11 +213,22 @@ Social Security retirement benefits. Add one account per person; the taxable por
 | Field | Description |
 |---|---|
 | **Name** | Label shown in the sidebar and charts. |
+| **Owner** | Shown when the plan has a spouse. Sets whose age the claiming age and earnings test use. |
 | **Annual Benefit ($/yr)** | Yearly benefit in today's dollars — twelve times the monthly figure on your Social Security statement. |
 | **Cost-of-Living Adj. (%)** | Yearly increase applied to the benefit from Year Start. Benefits are indexed to inflation, so this is normally `inflationBase`. |
-| **Start Year** | Year benefits begin. Typically `yearRetire`. |
-| **End Year** | Year benefits end. Typically `yearDie`. |
+| **Work out the benefit from a claiming age** | Tick to enter the benefit at full retirement age and let the app apply the adjustment for claiming early or late (see below). |
+| **Claiming Age** / **Full Retirement Age** | Shown when the box above is ticked. Benefits start in the year the owner reaches the claiming age (62 to 70). Full retirement age is 67 for anyone born in 1960 or later. |
+| **Start Year** | Shown otherwise: the year benefits begin. Typically `yearRetire`. |
+| **End Year** | Year benefits end — the owner's last year. `yearDie`, or `spouseDie` for a spouse's benefit. |
+| **Spouse's Benefit** | Optional: the spouse's Social Security account, for spousal and survivor benefits (see below). |
+| **Wages While Claiming** | Optional: the owner's Income account, to apply the earnings test (see below). |
 | **Notes** | Free text for your own reference. |
+
+**Claiming age.** Claiming before full retirement age reduces the benefit by 5/9 of 1% for each of the first 36 months and 5/12 of 1% for each month beyond; waiting adds 2/3 of 1% a month up to age 70. With a full retirement age of 67 that is 70% at 62, 86.7% at 65, 100% at 67 and 124% at 70. To compare claiming ages, save a copy of the plan with a different age and use **Compare With...** on the Dashboard.
+
+**Spousal and survivor benefits.** Link each person's account to the other's. While both are alive and the spouse has claimed, a benefit is topped up to half the spouse's full-retirement-age benefit if that is more than the person's own (reduced if claimed early; delaying past full retirement age adds nothing to a spousal benefit). After the spouse's End Year, the survivor's benefit steps up to what the spouse was receiving, if that is larger.
+
+**Earnings test.** With an Income account linked, wages above the limit ($23,400 in 2025, raised with inflation) withhold $1 of benefit for every $2 until the owner reaches full retirement age. The app does not model the later increase that repays withheld benefits.
 
 ---
 
@@ -180,17 +239,22 @@ Tax-advantaged savings accounts: 401(k), IRA, Roth IRA, etc.
 | Field | Description |
 |---|---|
 | **Name** | Label shown in the sidebar and charts. |
+| **Owner** | Shown when the plan has a spouse. Sets whose age the catch-up allowance, required distributions and early-withdrawal penalty use. |
 | **Contribution Start / End** | Years when money flows into the account. |
 | **Withdrawal Start / End** | Years when money flows out of the account. |
 | **Contribution Type** | How the contribution amount is interpreted (see below). |
 | **Contribution Value** | Dollar amount or percentage, depending on Contribution Type. |
+| **Apply a yearly contribution limit** | Caps your own contributions at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 50. Both are in today's dollars and rise with inflation. The 2025 figures are $23,500 + $7,500 for a 401(k) and $7,000 + $1,000 for an IRA. Employer matching is on top. |
 | **Yearly Return (%)** | Expected annual investment return. |
 | **Withdrawal Type** | How withdrawals are calculated (see below). |
 | **Withdrawal Value** | Dollar amount used when Withdrawal Type is Fixed or Fixed + Inflation. |
 | **Tax Status** | How contributions and withdrawals are taxed (see below). |
 | **Income Link** | Optional: link to an Income account to base percentage contributions on that account's income. |
 | **Employer Matching** | Check to enable employer matching. Enter the income percentage cap and the matching percentage. |
+| **Yearly Conversion to Another Account** | Moves **Amount per Year** (today's dollars) into another retirement account from **First Year** to **Last Year**. From a Traditional account into a Roth account this is a Roth conversion: the amount is taxed as income in the year it moves, is never cash, is not penalised, and grows tax-free afterwards. |
 | **Notes** | Free text for your own reference. |
+
+When **Required minimum distributions** or **Early-withdrawal penalty** is switched on in Settings, it applies to every Traditional retirement account.
 
 **Contribution types:**
 
@@ -234,6 +298,7 @@ Funds contributed pre-tax and used to pay healthcare expenses tax-free. HSA acco
 | **Contribution Type** | Fixed Amount, % of Income, or Fixed + Inflation. |
 | **Contribution Value** | Your annual contribution in today's dollars. |
 | **Employer Contribution ($)** | Employer's annual contribution. It is raised with inflation when the Contribution Type is *Fixed + Inflation*, and stays level otherwise. |
+| **Apply a yearly contribution limit** | Caps your contribution and your employer's together at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 55. The 2025 figures are $4,300 (self-only cover) or $8,550 (family), plus $1,000. |
 | **Yearly Return (%)** | Investment return on the HSA balance. |
 | **Tax Status** | Fixed to *Tax-Free (HSA)* — pre-tax contributions (a deduction), tax-free withdrawals for healthcare. |
 | **Notes** | Free text for your own reference. |
@@ -254,14 +319,16 @@ Savings earmarked for education expenses. Contributions are made with after-tax 
 | **Contribution Type** | Fixed Amount, % of Income, or Fixed + Inflation. |
 | **Contribution Value** | Annual contribution in today's dollars. |
 | **Yearly Return (%)** | Expected investment return. |
-| **Withdrawal Type** | Fixed Amount, Fixed + Inflation, Draw Down to Zero, or Other. |
-| **Withdrawal Value** | Annual withdrawal amount when not drawing down to zero. |
+| **Withdrawal Type** | Fixed Amount, Fixed + Inflation, Draw Down to Zero, Pay Education Expenses, or Other. |
+| **Withdrawal Value** | Annual withdrawal amount for Fixed Amount and Fixed + Inflation. |
 | **Tax Status** | Fixed at *Post-tax contributions, tax-free withdrawals (529-style)*. |
 | **Notes** | Free text for your own reference. |
 
 College account balances are tracked separately and do not contribute to the general savings pool shown in the Dashboard.
 
-> **Don't double-count tuition.** The simulation assumes college withdrawals pay education costs directly — tuition never touches your cash balance or yearly expenses. Do **not** also create an Expense account for the same tuition, or the cost will be counted twice.
+**Paying for college.** Create an Expense for the cost (tuition, room and board) and tick **Education expense** on it. College accounts then pay it, the way HSAs pay healthcare: every withdrawal first goes toward the year's outstanding education expenses, and whatever the accounts cannot cover comes out of cash. *Pay Education Expenses* withdraws exactly what the year's education expenses come to, while the money lasts — the simplest choice.
+
+With the other withdrawal types, any part of a withdrawal beyond the year's education expenses is assumed to pay education costs you have not entered. So if you do not create an education Expense at all, the withdrawals simply leave the plan, as in earlier versions.
 
 ---
 
@@ -277,6 +344,7 @@ Any recurring cost: utilities, insurance, subscriptions, groceries, etc.
 | **Expense Type** | Fixed Amount or Fixed + Inflation. |
 | **Expense Value ($)** | Annual cost in today's dollars. |
 | **Healthcare expense** | Check if this is a medical cost that should be covered by HSA accounts first; any remainder is paid from your cash balance. |
+| **Education expense** | Check if this is an education cost that should be covered by College accounts first; any remainder is paid from your cash balance. An expense cannot be both. |
 | **Scales with retirement cost-of-living factor** | If checked, the expense is reduced in retirement by the cost-of-living percentage set in Settings. |
 | **Notes** | Free text for your own reference. |
 
@@ -319,7 +387,7 @@ Home loan with support for escrow, mortgage insurance (PMI), and LTV-based PMI r
 | **LTV Limit (%)** | Loan-to-value ratio at which PMI is no longer required (typically 80%). |
 | **Escrow ($/yr)** | Annual property tax and homeowner's insurance, in today's dollars. The Annual Payment is assumed to include this amount; the cost rises with inflation and the increase is added to what you pay. |
 | **Keep paying escrow costs after payoff** | Checked by default: property tax and insurance continue for as long as you own the home, including after the End Year. Uncheck if you plan to sell when the mortgage ends. |
-| **Home Value ($)** | Current home value, used to calculate the loan-to-value ratio for PMI. |
+| **Home Value ($)** | Current home value, used to calculate the loan-to-value ratio for PMI and counted as an asset in Net Worth from the mortgage's Start Year on. |
 | **Home Appreciation (%)** | Yearly change in the home's value. A number or `inflationBase`. |
 | **Notes** | Free text for your own reference. |
 
@@ -346,7 +414,7 @@ General-purpose savings or brokerage accounts: taxable investment accounts, mone
 
 ## Historical data
 
-Every account except Social Security has a **Historical Data** table at the bottom of its form. Use it to enter known past or current values:
+Every account except Social Security and One-off Events has a **Historical Data** table at the bottom of its form. Use it to enter known past or current values:
 
 - Add a row with the **+ Add row** button
 - Set the **Year** and the **Amount** for that year
@@ -355,7 +423,7 @@ What the amount means, and whether it can be negative, depends on the account ty
 
 - **Balance accounts** (Retirement, Savings, HSA, College, Loan, Mortgage): the account balance, which must be zero or greater. For a year *before* the simulation starts, enter the end-of-year balance — it becomes the opening balance when the simulation begins. For a year *inside* the simulation window, the value is used as that year's **opening** balance, and the year's earnings, contributions, withdrawals, and payments are applied on top of it.
 - **Recorded contributions, earnings and withdrawals** stored in a file for a year inside the simulation window are replaced by the simulated amounts for that year.
-- **Flow accounts** (Income, Expense): the actual amount earned or spent that year. A recorded actual replaces the computed value for that year — even if the year falls outside the account's start/end window. These can be negative: a net-loss year for an Income account, or a refund/credit year for an Expense account, are both legitimate. The one exception is an Expense marked **Healthcare expense** — its historical amounts must be zero or greater, since a negative healthcare cost cannot be reconciled against HSA coverage.
+- **Flow accounts** (Income, Expense): the actual amount earned or spent that year. A recorded actual replaces the computed value for that year — even if the year falls outside the account's start/end window. These can be negative: a net-loss year for an Income account, or a refund/credit year for an Expense account, are both legitimate. The exceptions are Expenses marked **Healthcare expense** or **Education expense** — their historical amounts must be zero or greater, since a negative cost cannot be reconciled against what HSA or College accounts pay.
 
 Historical data is particularly useful for existing retirement accounts, HSA balances, or outstanding loan principals. Years before the first simulated year appear in the account's Projection chart but are otherwise only used to seed opening balances.
 
@@ -363,14 +431,31 @@ Historical data is particularly useful for existing retirement accounts, HSA bal
 
 ## Dashboard
 
-Click **📊 Dashboard** to see the summary charts. Charts appear once a data file is open and at least one account is configured.
+Click **📊 Dashboard** to see the summary. It appears once a data file is open and at least one account is configured.
+
+### Plan health
+
+The box at the top gives the verdict: whether the plan is funded through its last year or the first year cash runs out, the year savings and retirement accounts are emptied (if they are), net worth and savings at the end, the savings peak, and lifetime tax.
+
+### Tools
+
+| Control | What it does |
+|---|---|
+| **Today's dollars** | Shows every amount with inflation taken out, so a figure decades away can be compared with what money buys today. Affects the Dashboard only; account charts and the CSV export stay in future dollars. |
+| **Run Monte Carlo** | Runs the plan many times with investment returns that vary from year to year, then reports the share of runs in which cash plus savings never fell below zero and charts the 10th-percentile, median and 90th-percentile outcomes against the expected-return projection. Each run draws one market shock per year, shared by every investment account; the size of each account's swing is set by **Monte Carlo Volatility** in Settings. The result is reproducible (the same plan gives the same answer) and is cleared when the plan changes. |
+| **Compare With...** | Opens a second plan file and draws its results as dashed lines on the charts. The open plan, and the file Save writes to, are untouched. **Clear Comparison** removes the lines. |
+| **Export CSV...** | Saves the year-by-year totals (income, Social Security, tax, expenses, cash, savings, net worth and more) as a spreadsheet file. |
+
+### Charts
 
 | Chart | What it shows |
 |---|---|
-| **Net / Income / Expense** | Your liquid cash balance (net), total income, and total expenses year by year. The net line rolls forward — a positive and growing net line means you're accumulating cash. |
+| **Cash / Income / Expense** | Your liquid cash balance, total income, and total expenses year by year. |
 | **Savings & HSA** | The combined balance of all Retirement and Savings accounts (College balances are excluded), plus a separate line for the combined HSA balance. |
+| **Monte Carlo** | Shown after **Run Monte Carlo**: the spread of cash plus savings across the runs. |
+| **Net Worth** | Cash, savings, HSA and College balances plus home values, less loan and mortgage balances — with the home value, debt and College lines shown separately. |
 | **Cost of Living** | Total annual lifestyle spending tracked from your Expense accounts. Drops in retirement if Retirement Cost of Living is set below 100%. |
-| **Healthcare & Tax Burden** | Annual healthcare costs and income tax paid (income tax plus capital-gains tax). |
+| **Healthcare, Education & Tax** | Annual healthcare and education costs (whoever paid them) and tax paid (income tax, capital-gains tax and penalties). |
 
 Each account's own chart is shown at the bottom of its form page under **Projection**.
 
@@ -380,11 +465,15 @@ Each account's own chart is shown at the bottom of its form page under **Project
 
 The simulator favors clarity over tax-code fidelity. Keep these simplifications in mind when comparing its output against other tools:
 
-- **Flat tax rates.** A single marginal income-tax rate and a single capital-gains rate apply to every year — no brackets, standard deduction, or payroll (FICA) taxes. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
-- **Social Security.** Benefits are whatever you enter, raised by the cost-of-living adjustment; the app does not estimate them from your earnings record. State taxes on benefits are not modelled.
+- **Tax.** Either two flat rates, or the 2025 federal brackets, standard deduction and capital-gains tiers indexed by your inflation rate. Neither includes state tax, payroll (FICA) tax, itemised deductions, credits, or the higher standard deduction for those over 65. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
+- **Social Security.** The full-retirement-age benefit is whatever you enter; the app does not estimate it from your earnings record. Claiming adjustments use whole years of age. Spousal and survivor benefits are simplified to "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
+- **Required distributions and penalties.** Required minimum distributions use the Uniform Lifetime Table for every owner. The early-withdrawal penalty applies to scheduled withdrawals only — money pulled from a retirement account by *Cover cash shortfalls from savings* is not penalised — and uses age 60 for 59½.
+- **Contribution limits** are the figures you enter, raised by your inflation rate rather than by the IRS's own rounding rules.
+- **Monte Carlo.** Returns are drawn from a normal distribution, independently each year, with one shock shared by all accounts. Inflation, wages and spending do not vary between runs.
 - **Employer match follows the account's tax status.** A match into a Roth account is modeled as Roth money (never taxed). Real employer matches are pre-tax and taxed at withdrawal.
 - **"Taxed Yearly" accounts realize earnings annually.** All earnings are taxed in the year they are earned — there is no deferral or cost-basis tracking.
-- **College withdrawals settle off-ledger.** Withdrawals are assumed to exactly pay education costs; see the note in the College section about not double-counting tuition.
+- **College withdrawals beyond the entered education expenses settle off-ledger.** They are assumed to pay education costs you have not entered. Non-qualified withdrawals (tax and penalty on earnings) are not modelled.
+- **Net worth counts homes entered on a Mortgage account**, from the mortgage's Start Year. Other property, vehicles and businesses are not included.
 - **Annual timing.** Results are reported once per year. Loans and mortgages are the exception inside the year: interest and payments are applied period by period, so balances match a lender's schedule. Contributions and withdrawals elsewhere happen once, after the year's earnings.
 - **Shortfall withdrawals estimate tax once.** *Cover Shortfall* sizes withdrawals from the income known at that point in the year. Any small remainder is picked up by *Cover cash shortfalls from savings*, if that is on.
 - **Non-amortizing debt is flagged, not fixed.** If a loan or mortgage payment doesn't cover its interest, or the payment window ends with a balance outstanding, the simulation continues and a warning appears in the sidebar.
@@ -401,6 +490,10 @@ The simulator favors clarity over tax-code fidelity. Keep these simplifications 
 
 **Mark medical costs as healthcare expenses.** Create your HSA account, then open each medical Expense and check *Healthcare expense*. The simulation will draw from your HSA accounts first and charge any remainder to your cash balance.
 
+**Test the plan against bad markets.** *Run Monte Carlo* on the Dashboard shows how often the money lasts when returns vary. A plan that only works with average returns every year is fragile.
+
+**Compare scenarios side by side.** Save a copy of the plan, change one thing (retirement age, claiming age, a Roth conversion), and use *Compare With...* to overlay the two.
+
 **Hover over any field label for a tooltip** explaining what the field does and what units it expects.
 
-**Enter amounts as they are today.** Charts show future (inflated) dollars. Income grows by its raise, Social Security by its cost-of-living adjustment, and escrow by inflation automatically. For contributions, withdrawals, expenses and payments, choose *Fixed + Inflation* to have the amount keep pace with inflation — *Fixed Amount* stays at the same number of dollars forever.
+**Enter amounts as they are today.** Charts show future (inflated) dollars unless *Today's dollars* is ticked on the Dashboard. Income grows by its raise, Social Security by its cost-of-living adjustment, and escrow by inflation automatically. For contributions, withdrawals, expenses and payments, choose *Fixed + Inflation* to have the amount keep pace with inflation — *Fixed Amount* stays at the same number of dollars forever.

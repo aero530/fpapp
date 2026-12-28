@@ -13,9 +13,14 @@ use super::{FileEvent, FileIo, SaveMode};
 
 #[wasm_bindgen(module = "/src/platform/file_io.js")]
 extern "C" {
-    /// Resolves to `{name, text}`, or null when the user cancelled.
+    /// Resolves to `{name, text}`, or null when the user cancelled.  With
+    /// `remember` set the file becomes the one "Save" writes back to.
     #[wasm_bindgen(catch, js_name = openJsonFile)]
-    async fn open_json_file() -> Result<JsValue, JsValue>;
+    async fn open_json_file(remember: bool) -> Result<JsValue, JsValue>;
+
+    /// Resolves to `{name}`, or null when the user cancelled.
+    #[wasm_bindgen(catch, js_name = exportTextFile)]
+    async fn export_text_file(suggested_name: String, text: String) -> Result<JsValue, JsValue>;
 
     /// Resolves to `{name}`, or null when the user cancelled.
     #[wasm_bindgen(catch, js_name = saveJsonFile)]
@@ -29,16 +34,49 @@ extern "C" {
 impl FileIo {
     /// Ask the user for a plan file and read it.
     pub fn open(&self) {
+        self.pick(true);
+    }
+
+    /// Ask for a second plan file to compare against.  The file "Save" writes
+    /// back to is left alone.
+    pub fn open_comparison(&self) {
+        self.pick(false);
+    }
+
+    /// Ask where to put a CSV report and write it.
+    pub fn export(&self, suggested_name: &str, text: String) {
+        let io = self.clone();
+        let suggested_name = suggested_name.to_owned();
+        wasm_bindgen_futures::spawn_local(async move {
+            match export_text_file(suggested_name.clone(), text).await {
+                Ok(result) if is_nothing(&result) => {} // cancelled
+                Ok(result) => io.finish(FileEvent::Exported {
+                    name: field(&result, "name").unwrap_or(suggested_name),
+                }),
+                Err(err) => {
+                    io.finish(FileEvent::Failed(format!(
+                        "Failed to export file: {}",
+                        describe(&err)
+                    )));
+                }
+            }
+        });
+    }
+
+    fn pick(&self, as_plan: bool) {
         let io = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match open_json_file().await {
+            match open_json_file(as_plan).await {
                 Ok(result) if is_nothing(&result) => {} // cancelled
                 Ok(result) => match (field(&result, "name"), field(&result, "text")) {
-                    (Some(name), Some(text)) => io.finish(FileEvent::Opened {
+                    (Some(name), Some(text)) if as_plan => io.finish(FileEvent::Opened {
                         path: None,
                         name,
                         text,
                     }),
+                    (Some(name), Some(text)) => {
+                        io.finish(FileEvent::ComparisonOpened { name, text })
+                    }
                     _ => io.finish(FileEvent::Failed(String::from(
                         "Failed to open file: the browser returned no contents.",
                     ))),

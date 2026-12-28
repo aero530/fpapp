@@ -79,7 +79,7 @@ pub fn u32_field(
     changed
 }
 
-const YEAR_FORMAT_HINT: &str = "\n\nFormat: a year (2025), a keyword (yearStart, yearRetire, yearDie, yearEnd, incomeLink), \
+const YEAR_FORMAT_HINT: &str = "\n\nFormat: a year (2025), a keyword (yearStart, yearRetire, yearDie, yearEnd, spouseRetire, spouseDie, incomeLink), \
      or an expression (yearRetire+5, yearDie-2)";
 
 /// A buffered single-line text edit for expression-style fields.
@@ -182,6 +182,8 @@ const YEAR_KEYWORDS: &[&str] = &[
     "yearStart",
     "yearDie",
     "yearEnd",
+    "spouseRetire",
+    "spouseDie",
     "incomeLink",
 ];
 
@@ -513,7 +515,15 @@ mod tests {
     #[test]
     fn year_input_round_trips_through_display() {
         // to_string(parse(s)) == s for every accepted form
-        for s in ["2025", "yearRetire", "yearEnd", "yearStart+5", "yearDie-2"] {
+        for s in [
+            "2025",
+            "yearRetire",
+            "yearEnd",
+            "yearStart+5",
+            "yearDie-2",
+            "spouseRetire",
+            "spouseDie-1",
+        ] {
             let parsed = parse_year_input(s).unwrap();
             assert_eq!(year_input_to_string(&parsed), s, "round-trip of {s}");
         }

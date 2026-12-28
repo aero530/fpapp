@@ -6,6 +6,7 @@ use crate::widgets;
 
 mod college;
 mod common;
+mod event;
 mod expense;
 mod hsa;
 mod income;
@@ -35,6 +36,7 @@ pub(super) const COLLEGE_WITHDRAWAL_OPTIONS: &[(&str, &str)] = &[
     ("fixed", "Fixed Amount"),
     ("fixed_with_inflation", "Fixed + Inflation"),
     ("end_at_zero", "Draw Down to Zero"),
+    ("education_expenses", "Pay Education Expenses"),
     ("other", "Other"),
 ];
 
@@ -117,9 +119,10 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
 
     match account_type.as_str() {
         "income" => changed = income::show(ui, &mut account, uuid),
-        "ssa" => changed = ssa::show(ui, &mut account, uuid),
+        "ssa" => changed = ssa::show(ui, &mut account, uuid, app),
+        "event" => changed = event::show(ui, &mut account, uuid),
         "retirement" => changed = retirement::show(ui, &mut account, uuid, app),
-        "hsa" => changed = hsa::show(ui, &mut account, uuid),
+        "hsa" => changed = hsa::show(ui, &mut account, uuid, app),
         "college" => changed = college::show(ui, &mut account, uuid),
         "expense" => changed = expense::show(ui, &mut account, uuid),
         "loan" => changed = loan::show(ui, &mut account, uuid),
@@ -139,9 +142,9 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
         widgets::plot_datasets(ui, uuid, plot_data, "Projection", 480.0);
     }
 
-    // Historical data table (SSA accounts have no table field in the engine,
-    // so don't offer an editor whose entries would be silently ignored)
-    if account_type != "ssa" {
+    // Historical data table (SSA and event accounts have no table field in the
+    // engine, so don't offer an editor whose entries would be silently ignored)
+    if account_type != "ssa" && account_type != "event" {
         ui.add_space(8.0);
         ui.separator();
         ui.label("Historical Data:");
@@ -156,13 +159,14 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
     }
 }
 
-pub(super) fn income_link_combo(ui: &mut egui::Ui, a: &mut Value, app: &FpApp, id: &str) -> bool {
-    let current = a["incomeLink"].as_str().unwrap_or("").to_string();
+/// Accounts of one type as (uuid, name), sorted by name (uuid as tiebreak)
+/// so dropdown order is predictable
+pub(super) fn accounts_of_type(app: &FpApp, type_key: &str) -> Vec<(String, String)> {
     let mut accounts: Vec<(String, String)> = app.data["accounts"]
         .as_object()
         .map(|map| {
             map.iter()
-                .filter(|(_, v)| v["type"].as_str() == Some("income"))
+                .filter(|(_, v)| v["type"].as_str() == Some(type_key))
                 .map(|(k, v)| {
                     (
                         k.clone(),
@@ -172,8 +176,31 @@ pub(super) fn income_link_combo(ui: &mut egui::Ui, a: &mut Value, app: &FpApp, i
                 .collect()
         })
         .unwrap_or_default();
-    // sort by name (uuid as tiebreak) so the dropdown order is predictable
     accounts.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    accounts
+}
+
+pub(super) fn income_link_combo(ui: &mut egui::Ui, a: &mut Value, app: &FpApp, id: &str) -> bool {
+    account_link_combo(ui, a, "incomeLink", app, "income", None, id)
+}
+
+/// Dropdown that stores the uuid of another account of `type_key` in
+/// `a[field]`, or null for "None".  `exclude` leaves one account (the one
+/// being edited) out of the list.
+pub(super) fn account_link_combo(
+    ui: &mut egui::Ui,
+    a: &mut Value,
+    field: &str,
+    app: &FpApp,
+    type_key: &str,
+    exclude: Option<&str>,
+    id: &str,
+) -> bool {
+    let current = a[field].as_str().unwrap_or("").to_string();
+    let accounts: Vec<(String, String)> = accounts_of_type(app, type_key)
+        .into_iter()
+        .filter(|(uuid, _)| Some(uuid.as_str()) != exclude)
+        .collect();
 
     let label = if current.is_empty() {
         "None".to_string()
@@ -190,12 +217,12 @@ pub(super) fn income_link_combo(ui: &mut egui::Ui, a: &mut Value, app: &FpApp, i
         .selected_text(&label)
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_empty(), "None").clicked() {
-                a["incomeLink"] = Value::Null;
+                a[field] = Value::Null;
                 changed = true;
             }
             for (uuid, name) in &accounts {
                 if ui.selectable_label(current == *uuid, name).clicked() {
-                    a["incomeLink"] = json!(uuid);
+                    a[field] = json!(uuid);
                     changed = true;
                 }
             }

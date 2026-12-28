@@ -7,6 +7,7 @@ use crate::platform::{self, SaveMode};
 
 const ACCOUNT_TYPES: &[(&str, &str)] = &[
     ("income", "Income"),
+    ("event", "One-off Events"),
     ("ssa", "SSA"),
     ("retirement", "Retirement"),
     ("hsa", "HSA"),
@@ -296,6 +297,16 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "raise": 3.0,
             "notes": null
         }),
+        "event" => json!({
+            "type": "event",
+            "name": "New Event",
+            "kind": "purchase",
+            "year": {"base": "yearStart", "delta": 1},
+            "amount": 10000.0,
+            "inflates": true,
+            "taxable": false,
+            "notes": null
+        }),
         // no "table": the SSA account has no historical-data field in the engine
         "ssa" => json!({
             "type": "ssa",
@@ -313,7 +324,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "startIn": "yearStart",
             "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 10000.0,
             "contributionType": "fixed",
             "yearlyReturn": 6.0,
@@ -331,7 +342,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "startIn": "yearStart",
             "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearStart",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 3000.0,
             "contributionType": "fixed",
             "employerContribution": 0.0,
@@ -361,10 +372,11 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Expense",
             "table": {},
             "startOut": "yearStart",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "expenseType": "fixed_with_inflation",
             "expenseValue": 1000.0,
             "isHealthcare": false,
+            "isEducation": false,
             "scalesWithCol": true,
             "notes": null
         }),
@@ -404,7 +416,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "startIn": "yearStart",
             "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 5000.0,
             "contributionType": "fixed",
             "yearlyReturn": 5.0,

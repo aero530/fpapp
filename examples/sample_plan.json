@@ -23,6 +23,21 @@
       "sweepTo": "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4",
       "coverShortfalls": true,
       "shortfallOrder": []
+    },
+    "spouse": {
+      "yearBorn": 1987,
+      "ageRetire": 62,
+      "ageDie": 92
+    },
+    "taxMode": "flat",
+    "filingStatus": "married_joint",
+    "rules": {
+      "rmd": false,
+      "earlyWithdrawalPenalty": false
+    },
+    "monteCarlo": {
+      "trials": 500,
+      "volatilityRatio": 2.0
     }
   },
   "accounts": {
@@ -49,8 +64,8 @@
       "base": 78000.0,
       "startIn": 2025,
       "endIn": {
-        "base": "yearRetire",
-        "delta": -2
+        "base": "spouseRetire",
+        "delta": -1
       },
       "raise": "inflationBase",
       "notes": "Plans to stop working two years before Alex"
@@ -62,7 +77,21 @@
       "cola": "inflationBase",
       "startIn": "yearRetire",
       "endIn": "yearDie",
-      "notes": "Estimated benefit at full retirement age, in today's dollars; rises with inflation"
+      "spouseLink": "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5",
+      "notes": "Benefit as claimed at retirement, in today's dollars; rises with inflation"
+    },
+    "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5": {
+      "type": "ssa",
+      "name": "Jordan's Social Security",
+      "base": 14000.0,
+      "cola": "inflationBase",
+      "startIn": "spouseRetire",
+      "endIn": "spouseDie",
+      "owner": "spouse",
+      "claimAge": 67,
+      "fullRetirementAge": 67.0,
+      "spouseLink": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3",
+      "notes": "Benefit at full retirement age from the SSA statement, claimed at 67. Linked to Alex's benefit: Jordan steps up to it as a survivor."
     },
     "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4": {
       "type": "retirement",
@@ -76,7 +105,7 @@
         "delta": -1
       },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 5.0,
       "contributionType": "percent_of_income",
       "yearlyReturn": 7.0,
@@ -100,7 +129,7 @@
         "delta": -1
       },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 7000.0,
       "contributionType": "fixed_with_inflation",
       "yearlyReturn": 6.5,
@@ -121,7 +150,7 @@
         "delta": -1
       },
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 4150.0,
       "contributionType": "fixed",
       "employerContribution": 500.0,
@@ -142,17 +171,40 @@
       "contributionValue": 6000.0,
       "contributionType": "fixed",
       "yearlyReturn": 6.0,
-      "withdrawalType": "end_at_zero",
+      "withdrawalType": "education_expenses",
       "withdrawalValue": 0.0,
       "taxStatus": "contribute_taxed_earnings_untaxed_when_used",
-      "notes": "Four-year college draw-down 2035–2038"
+      "notes": "Pays the College Tuition expense 2035–2038; anything it cannot cover comes out of cash"
+    },
+    "d6d6d6d6-d6d6-d6d6-d6d6-d6d6d6d6d6d6": {
+      "type": "expense",
+      "name": "College Tuition",
+      "table": {},
+      "startOut": 2035,
+      "endOut": 2038,
+      "expenseType": "fixed_with_inflation",
+      "expenseValue": 28000.0,
+      "isHealthcare": false,
+      "isEducation": true,
+      "scalesWithCol": false,
+      "notes": "Tuition, room and board in today's dollars — paid from the 529 first"
+    },
+    "e7e7e7e7-e7e7-e7e7-e7e7-e7e7e7e7e7e7": {
+      "type": "event",
+      "name": "New Roof",
+      "kind": "purchase",
+      "year": 2040,
+      "amount": 25000.0,
+      "inflates": true,
+      "taxable": false,
+      "notes": "One-off cost in today's dollars"
     },
     "b8b8b8b8-b8b8-b8b8-b8b8-b8b8b8b8b8b8": {
       "type": "expense",
       "name": "Medical Costs",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "expenseType": "fixed",
       "expenseValue": 3000.0,
       "isHealthcare": true,
@@ -164,7 +216,7 @@
       "name": "General Living Expenses",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "expenseType": "fixed_with_inflation",
       "expenseValue": 55000.0,
       "isHealthcare": false,
@@ -231,7 +283,7 @@
         "delta": -1
       },
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 3000.0,
       "contributionType": "fixed",
       "yearlyReturn": 2.5,
@@ -252,7 +304,7 @@
         "delta": -1
       },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 10000.0,
       "contributionType": "fixed",
       "yearlyReturn": 7.0,

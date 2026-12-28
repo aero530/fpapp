@@ -10,19 +10,24 @@ pub(crate) use error::{require_non_negative, require_rate_above_neg_100};
 
 mod inputs;
 use inputs::{
-    ContributionOptions, EmployerMatch, ExpenseOptions, PaymentOptions, PercentInput, Settings,
-    TaxStatus, WithdrawalOptions, YearEvalType, YearInput,
+    ContributionOptions, EmployerMatch, ExpenseOptions, Owner, PaymentOptions, PercentInput,
+    Settings, TaxStatus, WithdrawalOptions, YearEvalType, YearInput,
 };
 // re-exported for use outside this lib
-pub use inputs::UserData;
+pub use inputs::{FilingStatus, TaxMode, UserData};
 
 mod simulation;
 use simulation::{LoanTables, SavingsTables, SingleTable, YearRange, YearlyImpact};
 // re-exported for use outside this lib
-pub use simulation::{Dates, PlotDataSet, Table, TableGroup, YearlyTotals};
+pub use simulation::{Dates, PlanSummary, PlotDataSet, Table, TableGroup, YearlyTotals};
+
+mod rules;
 
 mod college;
 use college::College;
+
+mod event;
+use event::Event;
 
 mod expense;
 use expense::Expense;
@@ -47,9 +52,13 @@ use savings::Savings;
 
 mod ssa;
 use ssa::Ssa;
+pub use ssa::SsaSummary;
 
 mod runner;
 pub use runner::{AnalysisOutput, run};
+
+mod monte_carlo;
+pub use monte_carlo::{MonteCarloResult, run_monte_carlo};
 
 /// Trait used to define what each account type must be able to provide
 pub trait Account: std::fmt::Debug {
@@ -114,7 +123,39 @@ pub trait Account: std::fmt::Debug {
         0_f64
     }
 
-    /// Put `amount` into the account at year-end settlement (a cash sweep).
+    /// For a Social Security account: what another account needs to know to
+    /// work out spousal and survivor benefits from it.
+    fn ssa_summary(&self, _settings: &Settings) -> Option<SsaSummary> {
+        None
+    }
+
+    /// The Social Security account of this account owner's spouse, if linked
+    fn spouse_ssa_link(&self) -> Option<String> {
+        None
+    }
+
+    /// Hand a Social Security account the summary of its linked spouse's account
+    fn set_spouse_ssa(&mut self, _spouse: SsaSummary) {}
+
+    /// The account this one transfers money to each year, if it does
+    fn transfer_target(&self) -> Option<String> {
+        None
+    }
+
+    /// A transfer `simulate` set aside for another account (a Roth
+    /// conversion): the target's uuid and the amount.  The runner delivers it
+    /// with `deposit` at year-end settlement.
+    fn take_transfer(&mut self) -> Option<(String, f64)> {
+        None
+    }
+
+    /// The value in `year` of a home this account represents
+    fn home_value(&self, _year: u32, _settings: &Settings) -> Option<f64> {
+        None
+    }
+
+    /// Put `amount` into the account at year-end settlement (a cash sweep
+    /// or an incoming transfer).
     fn deposit(&mut self, _year: u32, _amount: f64) -> Result<(), Error> {
         Err(Error::config(format!(
             "account '{}' cannot receive deposits",
@@ -127,6 +168,7 @@ pub trait Account: std::fmt::Debug {
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq)]
 pub enum AccountType {
     Income,
+    Event,
     Ssa,
     Retirement,
     Hsa,
@@ -141,6 +183,7 @@ impl std::fmt::Display for AccountType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             AccountType::Income => "income",
+            AccountType::Event => "event",
             AccountType::Ssa => "ssa",
             AccountType::Retirement => "retirement",
             AccountType::Hsa => "hsa",
@@ -159,7 +202,8 @@ impl AccountType {
     ///
     /// Ordering constraints:
     /// - Expense must run before Hsa so the HSA withdrawal can cover the
-    ///   year's outstanding healthcare expenses.
+    ///   year's outstanding healthcare expenses, and before College so
+    ///   college accounts can pay the year's education expenses.
     /// - Mortgage and Loan run before Retirement/Savings so their payments
     ///   are part of the shortfall those accounts cover.
     /// - Income must run before Retirement/Savings so percent-of-income
@@ -173,6 +217,7 @@ impl AccountType {
     pub fn order() -> &'static [AccountType] {
         &[
             AccountType::Income,
+            AccountType::Event,
             AccountType::Ssa,
             AccountType::Expense,
             AccountType::Hsa,
@@ -192,10 +237,14 @@ impl AccountType {
 /// u32 years) and the simulation-ready form.  Enum dispatch instead of
 /// `Box<dyn Account>`: no heap indirection, and the set of account types
 /// stays closed and exhaustively matchable.
+// A plan holds a few dozen accounts at most, so the padding the larger
+// variants cost the smaller ones is not worth a Box on every access.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum SimAccount {
     Income(Income),
+    Event(Event),
     Ssa(Ssa),
     Retirement(Retirement),
     Hsa(Hsa),
@@ -211,6 +260,7 @@ macro_rules! delegate {
     ($self:expr, $account:ident => $body:expr) => {
         match $self {
             SimAccount::Income($account) => $body,
+            SimAccount::Event($account) => $body,
             SimAccount::Ssa($account) => $body,
             SimAccount::Retirement($account) => $body,
             SimAccount::Hsa($account) => $body,
@@ -272,6 +322,24 @@ impl Account for SimAccount {
     fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
         delegate!(self, a => a.deposit(year, amount))
     }
+    fn ssa_summary(&self, settings: &Settings) -> Option<SsaSummary> {
+        delegate!(self, a => a.ssa_summary(settings))
+    }
+    fn spouse_ssa_link(&self) -> Option<String> {
+        delegate!(self, a => a.spouse_ssa_link())
+    }
+    fn set_spouse_ssa(&mut self, spouse: SsaSummary) {
+        delegate!(self, a => a.set_spouse_ssa(spouse))
+    }
+    fn transfer_target(&self) -> Option<String> {
+        delegate!(self, a => a.transfer_target())
+    }
+    fn take_transfer(&mut self) -> Option<(String, f64)> {
+        delegate!(self, a => a.take_transfer())
+    }
+    fn home_value(&self, year: u32, settings: &Settings) -> Option<f64> {
+        delegate!(self, a => a.home_value(year, settings))
+    }
 }
 
 /// Common result structure used in yearly account simulation
@@ -306,14 +374,14 @@ mod sample_plan_tests {
 
     #[test]
     fn sample_plan_deserializes() {
-        assert_eq!(load_sample().accounts.len(), 14);
+        assert_eq!(load_sample().accounts.len(), 17);
     }
 
     #[test]
     fn sample_plan_runs() {
         // End-to-end smoke test: the bundled example must simulate cleanly.
         let (plot_data, totals) = crate::run(load_sample()).unwrap();
-        assert_eq!(plot_data.len(), 14);
+        assert_eq!(plot_data.len(), 17);
         assert!(!totals.years().is_empty());
     }
 
@@ -325,9 +393,9 @@ mod sample_plan_tests {
         // (year, income, tax, cash, savings)
         let golden = [
             (2025, 183000.0, 37180.0, 20000.0, 236896.0),
-            (2049, 240593.0, 76308.0, 20000.0, 5456856.0),
-            (2050, 153113.0, 52193.0, 20000.0, 5733239.0),
-            (2075, 432816.0, 221511.0, 20000.0, 20425879.0),
+            (2049, 239492.0, 75208.0, 20000.0, 5345786.0),
+            (2050, 151290.0, 50370.0, 20000.0, 5616218.0),
+            (2079, 508381.0, 270556.0, 20000.0, 26834311.0),
         ];
         for (year, income, tax, cash, saving) in golden {
             let close = |actual: f64, expected: f64| (actual - expected).abs() < 1.0;
@@ -352,6 +420,24 @@ mod sample_plan_tests {
         assert!(totals.ssa_benefit.get(2050).unwrap() > 0.0);
         // the plan never runs short of cash
         assert!(totals.net.iter().all(|(_, cash)| cash > -1.0));
+        assert!(totals.summary().is_funded());
+        // the plan runs to the end of the longer life (Jordan's, 2079)
+        assert_eq!(totals.summary().end_year, 2079);
+        // tuition of 28000 in 2025 dollars is paid from the 529 while it lasts
+        let close = |actual: f64, expected: f64| (actual - expected).abs() < 1.0;
+        assert!(close(
+            totals.education_expense_total.get(2035).unwrap(),
+            37630.0
+        ));
+        assert!(close(totals.college.get(2035).unwrap(), 86370.0));
+        assert_eq!(totals.college.get(2038).unwrap(), 0.0);
+        // both benefits from 2054 (Jordan claims at 67); after Alex's last
+        // year (2075) Jordan steps up to Alex's larger benefit as a survivor
+        assert!(close(totals.ssa_benefit.get(2054).unwrap(), 89549.0));
+        assert!(close(totals.ssa_benefit.get(2076).unwrap(), 108370.0));
+        // the roof (25000 in 2025 dollars) lands in 2040
+        let roof = 25000.0 * f64::powi(1.03, 15);
+        assert!(totals.expense.get(2040).unwrap() - totals.expense.get(2039).unwrap() > roof * 0.9);
     }
 
     #[test]
