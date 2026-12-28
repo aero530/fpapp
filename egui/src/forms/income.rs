@@ -1,10 +1,12 @@
 use eframe::egui;
 use serde_json::Value;
 
+use super::common::owner_row;
 use super::form_grid;
+use crate::app::FpApp;
 use crate::widgets;
 
-pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
+pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) -> bool {
     let mut c = false;
     form_grid(ui).show(ui, |ui| {
         c |= widgets::string_field(
@@ -15,6 +17,8 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             "Human friendly name for the account",
         );
         ui.end_row();
+        // whose pay it is decides whose Social Security estimate it counts toward
+        c |= owner_row(ui, a, "income", uuid, app);
         c |= widgets::f64_field(
             ui,
             "Base Pay ($):",

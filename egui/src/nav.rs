@@ -188,7 +188,8 @@ fn default_plan(year_start: u32) -> serde_json::Value {
             "retirementCostOfLiving": 80.0,
             "ssa": {
                 "breakpoints": { "low": 25000.0, "high": 34000.0 },
-                "taxableIncomePercentage": { "low": 50.0, "high": 85.0 }
+                "taxableIncomePercentage": { "low": 50.0, "high": 85.0 },
+                "wageGrowth": 1.0
             },
             // a new plan draws on savings when cash runs short; choosing an
             // account to sweep surplus cash into is left to the user
@@ -249,7 +250,8 @@ pub fn save_file_as(app: &mut FpApp) {
 }
 
 fn request_save(app: &mut FpApp, mode: SaveMode) {
-    match serde_json::to_string_pretty(&app.data) {
+    // written with every setting the engine knows, so the file shows them all
+    match serde_json::to_string_pretty(&crate::analyze::with_defaults(&app.data)) {
         Ok(json) => {
             app.file_io.save(
                 mode,
@@ -295,6 +297,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             // before retirement, when withdrawals and benefits begin
             "endIn": {"base": "yearRetire", "delta": -1},
             "raise": 3.0,
+            "owner": "self",
             "notes": null
         }),
         "event" => json!({
@@ -307,11 +310,18 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "taxable": false,
             "notes": null
         }),
-        // no "table": the SSA account has no historical-data field in the engine
+        // no "table": the SSA account has no historical-data field in the
+        // engine.  A new one works its benefit out from the plan's income.
         "ssa" => json!({
             "type": "ssa",
             "name": "Social Security",
             "base": 0.0,
+            "benefitSource": "estimate",
+            "workStartAge": 22,
+            "earnings": {},
+            "claimAge": 67,
+            "fullRetirementAge": 67.0,
+            "owner": "self",
             "cola": "inflationBase",
             "startIn": "yearRetire",
             "endIn": "yearDie",

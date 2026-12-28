@@ -3,6 +3,7 @@
 //! Simulate accounts such as income, expense, retirement, 529, loan, mortgage, etc.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 mod error;
 pub use error::Error;
@@ -22,6 +23,9 @@ use simulation::{LoanTables, SavingsTables, SingleTable, YearRange, YearlyImpact
 pub use simulation::{Dates, PlanSummary, PlotDataSet, Table, TableGroup, YearlyTotals};
 
 mod rules;
+
+mod ssa_estimate;
+pub use ssa_estimate::PrimaryInsurance;
 
 mod college;
 use college::College;
@@ -52,10 +56,10 @@ use savings::Savings;
 
 mod ssa;
 use ssa::Ssa;
-pub use ssa::SsaSummary;
+pub use ssa::{SsaEstimate, SsaSummary};
 
 mod runner;
-pub use runner::{AnalysisOutput, run};
+pub use runner::{AnalysisOutput, run, ssa_estimates};
 
 mod monte_carlo;
 pub use monte_carlo::{MonteCarloResult, run_monte_carlo};
@@ -121,6 +125,33 @@ pub trait Account: std::fmt::Debug {
     /// of whatever `simulate` withdrew.  Returns the amount actually taken.
     fn withdraw_extra(&mut self, _year: u32, _amount: f64) -> f64 {
         0_f64
+    }
+
+    /// Whose account this is (your own unless the account says otherwise)
+    fn owner(&self) -> Owner {
+        Owner::Primary
+    }
+
+    /// For an income account: what it pays in `year` — a recorded actual
+    /// for any year, or the projection for a simulated year.  None for
+    /// other accounts and for past years with nothing recorded.
+    fn earnings_in(&self, _year: u32, _settings: &Settings) -> Option<f64> {
+        None
+    }
+
+    /// True for a Social Security account that estimates its benefit from
+    /// its owner's earnings and so needs `set_earnings_record` called
+    fn wants_earnings_record(&self) -> bool {
+        false
+    }
+
+    /// Hand a Social Security account its owner's earnings from the plan's
+    /// income accounts, by calendar year
+    fn set_earnings_record(&mut self, _earnings: BTreeMap<u32, f64>, _settings: &Settings) {}
+
+    /// The benefit a Social Security account worked out from earnings
+    fn ssa_estimate(&self) -> Option<SsaEstimate> {
+        None
     }
 
     /// For a Social Security account: what another account needs to know to
@@ -322,6 +353,21 @@ impl Account for SimAccount {
     fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
         delegate!(self, a => a.deposit(year, amount))
     }
+    fn owner(&self) -> Owner {
+        delegate!(self, a => a.owner())
+    }
+    fn earnings_in(&self, year: u32, settings: &Settings) -> Option<f64> {
+        delegate!(self, a => a.earnings_in(year, settings))
+    }
+    fn wants_earnings_record(&self) -> bool {
+        delegate!(self, a => a.wants_earnings_record())
+    }
+    fn set_earnings_record(&mut self, earnings: BTreeMap<u32, f64>, settings: &Settings) {
+        delegate!(self, a => a.set_earnings_record(earnings, settings))
+    }
+    fn ssa_estimate(&self) -> Option<SsaEstimate> {
+        delegate!(self, a => a.ssa_estimate())
+    }
     fn ssa_summary(&self, settings: &Settings) -> Option<SsaSummary> {
         delegate!(self, a => a.ssa_summary(settings))
     }
@@ -394,8 +440,8 @@ mod sample_plan_tests {
         let golden = [
             (2025, 183000.0, 37180.0, 20000.0, 236896.0),
             (2049, 239492.0, 75208.0, 20000.0, 5345786.0),
-            (2050, 151290.0, 50370.0, 20000.0, 5616218.0),
-            (2079, 508381.0, 270556.0, 20000.0, 26834311.0),
+            (2050, 157515.0, 56595.0, 20000.0, 5643283.0),
+            (2079, 548482.0, 310657.0, 20000.0, 33773885.0),
         ];
         for (year, income, tax, cash, saving) in golden {
             let close = |actual: f64, expected: f64| (actual - expected).abs() < 1.0;
@@ -433,8 +479,34 @@ mod sample_plan_tests {
         assert_eq!(totals.college.get(2038).unwrap(), 0.0);
         // both benefits from 2054 (Jordan claims at 67); after Alex's last
         // year (2075) Jordan steps up to Alex's larger benefit as a survivor
-        assert!(close(totals.ssa_benefit.get(2054).unwrap(), 89549.0));
-        assert!(close(totals.ssa_benefit.get(2076).unwrap(), 108370.0));
+        assert!(close(totals.ssa_benefit.get(2054).unwrap(), 185113.0));
+        assert!(close(totals.ssa_benefit.get(2076).unwrap(), 180163.0));
+        // both benefits are estimated from the salaries in the plan: Alex's
+        // from two recorded years, the income account and an assumed past
+        let estimates = crate::ssa_estimates(&load_sample()).unwrap();
+        assert_eq!(estimates.len(), 2);
+        let alex = estimates["c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"];
+        let jordan = estimates["c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5"];
+        assert!(close(alex.annual_benefit_today, 46038.0));
+        assert!(close(jordan.annual_benefit_today, 38652.0));
+        assert_eq!(
+            (alex.recorded_years, alex.plan_years, alex.assumed_years),
+            (2, 27, 14)
+        );
+        assert_eq!(
+            (
+                jordan.recorded_years,
+                jordan.plan_years,
+                jordan.assumed_years
+            ),
+            (0, 29, 16)
+        );
+        // Alex claims at 65, two years early: 86.7% of the estimate, with 25
+        // years of cost-of-living adjustment
+        assert!(close(
+            totals.ssa_benefit.get(2050).unwrap(),
+            alex.annual_benefit_today * (1.0 - 24.0 * 5.0 / 900.0) * f64::powi(1.03, 25)
+        ));
         // the roof (25000 in 2025 dollars) lands in 2040
         let roof = 25000.0 * f64::powi(1.03, 15);
         assert!(totals.expense.get(2040).unwrap() - totals.expense.get(2039).unwrap() > roof * 0.9);

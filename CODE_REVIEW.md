@@ -305,4 +305,6 @@ The suite is good at regression coverage and weak at whole-plan correctness.
 | F11 | Expenses can be marked as education; College accounts pay them first (new withdrawal type "Pay Education Expenses") and cash pays the rest. | Non-qualified withdrawals are not modelled. |
 | F12 | New account type for one-off windfalls and purchases; "Export CSV..." writes the year-by-year totals. | |
 
-The sample plan now uses a spouse, linked Social Security accounts with a claiming age, an education expense paid from the 529, and a one-off purchase. Verification after the features: `cargo test --workspace` (accounts 164, UI 25), `cargo clippy --workspace --all-targets -- -D warnings` and the wasm32 clippy build are clean.
+The sample plan now uses a spouse, linked Social Security accounts with a claiming age, an education expense paid from the 529, and a one-off purchase. Verification after the features: `cargo test --workspace` (accounts 182, UI 29), `cargo clippy --workspace --all-targets -- -D warnings` and the wasm32 clippy build are clean.
+
+Added afterwards: a Social Security account can estimate its benefit from earnings (`benefitSource: estimate`, [accounts/src/ssa_estimate.rs](accounts/src/ssa_estimate.rs)) using the AIME/PIA formula with the published wage index and taxable maximum, or be switched off; the entered figure remains available as an override. Saved plans now write every setting, including defaults.

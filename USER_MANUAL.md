@@ -101,6 +101,7 @@ How much of your Social Security is taxable is worked out once a year for the wh
 | **SSA Breakpoint High ($)** | Combined income above this amount → the higher tier applies. |
 | **SSA Taxable % (Low)** | Share of the combined income between the two breakpoints that becomes taxable (capped at this share of the benefits). |
 | **SSA Taxable % (High)** | Share of the combined income above the high breakpoint that becomes taxable. Also the most of your benefits that can ever be taxed. |
+| **Real Wage Growth (%)** | How much faster than inflation average wages grow each year (about 1% historically). Only used when a benefit is estimated from earnings, to project the national wage index and the taxable maximum past the last published year. |
 
 The federal thresholds are $25,000 / $34,000 for single filers and $32,000 / $44,000 for married filing jointly, with tiers of 50% and 85%. They are fixed in law and are not raised with inflation, so leave them as they are for future years.
 
@@ -180,6 +181,7 @@ Salary, wages, or any other regular earned income.
 | Field | Description |
 |---|---|
 | **Name** | Label shown in the sidebar and charts. |
+| **Owner** | Shown when the plan has a spouse. Whose pay this is: it counts toward that person's Social Security estimate. |
 | **Base Pay ($)** | Annual income in today's dollars. |
 | **Start Year** | First year income is received. |
 | **End Year** | Last year income is received (inclusive). Typically `yearRetire-1`: your last working year is the one before retirement. |
@@ -214,15 +216,30 @@ Social Security retirement benefits. Add one account per person; the taxable por
 |---|---|
 | **Name** | Label shown in the sidebar and charts. |
 | **Owner** | Shown when the plan has a spouse. Sets whose age the claiming age and earnings test use. |
-| **Annual Benefit ($/yr)** | Yearly benefit in today's dollars — twelve times the monthly figure on your Social Security statement. |
+| **Benefit** | Where the benefit comes from. *Enter it myself*: type in the figure. *Estimate from earnings*: the app works it out (see below). *Off*: plan without this benefit, keeping everything entered. New accounts start as an estimate. |
+| **Estimated Benefit** | Estimate only. The benefit at full retirement age in today's dollars, and how many years of earnings it rests on. **Use this as my own figure** copies it into the benefit field and switches to *Enter it myself*, so you can adjust it. |
+| **Started Working At Age** | Estimate only. Years from this age up to Year Start with no earnings on record are filled in by assuming the owner earned the same share of the national average wage as they do now. |
+| **Annual Benefit ($/yr)** | Enter-it-myself only. Yearly benefit in today's dollars — twelve times the monthly figure on your Social Security statement. |
 | **Cost-of-Living Adj. (%)** | Yearly increase applied to the benefit from Year Start. Benefits are indexed to inflation, so this is normally `inflationBase`. |
-| **Work out the benefit from a claiming age** | Tick to enter the benefit at full retirement age and let the app apply the adjustment for claiming early or late (see below). |
-| **Claiming Age** / **Full Retirement Age** | Shown when the box above is ticked. Benefits start in the year the owner reaches the claiming age (62 to 70). Full retirement age is 67 for anyone born in 1960 or later. |
-| **Start Year** | Shown otherwise: the year benefits begin. Typically `yearRetire`. |
+| **Claim at a chosen age** | Tick to give a claiming age and let the app apply the adjustment for claiming early or late (see below). An entered benefit is then the benefit at full retirement age. |
+| **Claiming Age** / **Full Retirement Age** | Benefits start in the year the owner reaches the claiming age (62 to 70). Full retirement age is 67 for anyone born in 1960 or later. |
+| **Start Year** | Shown when no claiming age is given: the year benefits begin. Typically `yearRetire`. An estimated benefit is adjusted for the owner's age in that year. |
 | **End Year** | Year benefits end — the owner's last year. `yearDie`, or `spouseDie` for a spouse's benefit. |
 | **Spouse's Benefit** | Optional: the spouse's Social Security account, for spousal and survivor benefits (see below). |
 | **Wages While Claiming** | Optional: the owner's Income account, to apply the earnings test (see below). |
 | **Notes** | Free text for your own reference. |
+
+**Estimating the benefit.** The estimate follows the Social Security formula:
+
+1. Earnings are gathered for each year from the age work started to the year before the benefit begins. A year in the account's **Earnings Record** table is used first; then the owner's Income accounts (their Historical Data for past years, their projection for future ones); then, for past years with nothing recorded, the assumption above.
+2. Each year is capped at that year's taxable maximum ($176,100 in 2025) and, for years before age 60, indexed to the national average wage in the year the owner turns 60.
+3. The highest 35 years are averaged into a monthly figure (AIME). Fewer than 35 years of work count as zeros.
+4. The benefit formula for the year the owner turns 62 is applied: 90% up to the first bend point, 32% up to the second, 15% above ($1,226 and $7,391 for someone turning 62 in 2025).
+5. The result is restated in today's dollars and then adjusted for the claiming age like any other benefit.
+
+Wage index and taxable-maximum figures are built in up to the last published year; later years are projected at inflation plus the **Real Wage Growth** setting. Because benefits are tied to wages, which usually outpace prices, the estimate for someone decades from retirement is higher in today's dollars than the same career would earn today.
+
+For the closest match to your statement, copy its "taxed Social Security earnings" column (ssa.gov/myaccount) into the **Earnings Record** table. The estimate does not cover disability, government pensions, or the 40-credit eligibility rule, and it uses your plan's inflation rate in place of future cost-of-living adjustments. To override it, use **Use this as my own figure** or switch to *Enter it myself*.
 
 **Claiming age.** Claiming before full retirement age reduces the benefit by 5/9 of 1% for each of the first 36 months and 5/12 of 1% for each month beyond; waiting adds 2/3 of 1% a month up to age 70. With a full retirement age of 67 that is 70% at 62, 86.7% at 65, 100% at 67 and 124% at 70. To compare claiming ages, save a copy of the plan with a different age and use **Compare With...** on the Dashboard.
 
@@ -466,7 +483,7 @@ Each account's own chart is shown at the bottom of its form page under **Project
 The simulator favors clarity over tax-code fidelity. Keep these simplifications in mind when comparing its output against other tools:
 
 - **Tax.** Either two flat rates, or the 2025 federal brackets, standard deduction and capital-gains tiers indexed by your inflation rate. Neither includes state tax, payroll (FICA) tax, itemised deductions, credits, or the higher standard deduction for those over 65. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
-- **Social Security.** The full-retirement-age benefit is whatever you enter; the app does not estimate it from your earnings record. Claiming adjustments use whole years of age. Spousal and survivor benefits are simplified to "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
+- **Social Security.** The full-retirement-age benefit is either what you enter or an estimate from earnings; the estimate assumes pay tracked the average wage in unrecorded past years, projects the wage index at inflation plus real wage growth, and does not check the 40-credit eligibility rule. Claiming adjustments use whole years of age. Spousal and survivor benefits are simplified to "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
 - **Required distributions and penalties.** Required minimum distributions use the Uniform Lifetime Table for every owner. The early-withdrawal penalty applies to scheduled withdrawals only — money pulled from a retirement account by *Cover cash shortfalls from savings* is not penalised — and uses age 60 for 59½.
 - **Contribution limits** are the figures you enter, raised by your inflation rate rather than by the IRS's own rounding rules.
 - **Monte Carlo.** Returns are drawn from a normal distribution, independently each year, with one shock shared by all accounts. Inflation, wages and spending do not vary between runs.

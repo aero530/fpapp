@@ -16,7 +16,10 @@
       "taxableIncomePercentage": {
         "low": 50.0,
         "high": 85.0
-      }
+      },
+      "benefitCutYear": null,
+      "benefitCutPercent": 0.0,
+      "wageGrowth": 1.0
     },
     "cash": {
       "buffer": 20000.0,
@@ -55,7 +58,8 @@
         "delta": -1
       },
       "raise": 3.0,
-      "notes": "Software engineer — merit raises tracked historically, 3% modeled going forward"
+      "notes": "Software engineer — merit raises tracked historically, 3% modeled going forward",
+      "owner": "self"
     },
     "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2": {
       "type": "income",
@@ -68,21 +72,35 @@
         "delta": -1
       },
       "raise": "inflationBase",
+      "owner": "spouse",
       "notes": "Plans to stop working two years before Alex"
     },
     "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3": {
       "type": "ssa",
       "name": "Alex's Social Security",
+      "benefitSource": "estimate",
+      "workStartAge": 22,
+      "earnings": {
+        "2021": 84000.0,
+        "2022": 88000.0
+      },
       "base": 24000.0,
       "cola": "inflationBase",
       "startIn": "yearRetire",
       "endIn": "yearDie",
       "spouseLink": "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5",
-      "notes": "Benefit as claimed at retirement, in today's dollars; rises with inflation"
+      "notes": "Estimated from Alex's salary and earnings record, and reduced for claiming at retirement (65) rather than full retirement age. The base figure is only used if the benefit is switched to 'enter it myself'.",
+      "owner": "self",
+      "claimAge": null,
+      "fullRetirementAge": 67.0,
+      "incomeLink": null
     },
     "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5": {
       "type": "ssa",
       "name": "Jordan's Social Security",
+      "benefitSource": "estimate",
+      "workStartAge": 22,
+      "earnings": {},
       "base": 14000.0,
       "cola": "inflationBase",
       "startIn": "spouseRetire",
@@ -91,7 +109,8 @@
       "claimAge": 67,
       "fullRetirementAge": 67.0,
       "spouseLink": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3",
-      "notes": "Benefit at full retirement age from the SSA statement, claimed at 67. Linked to Alex's benefit: Jordan steps up to it as a survivor."
+      "notes": "Estimated from Jordan's salary, claimed at 67. Linked to Alex's benefit: Jordan steps up to it as a survivor.",
+      "incomeLink": null
     },
     "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4": {
       "type": "retirement",
@@ -117,7 +136,15 @@
         "amount": 50.0,
         "limit": 6.0
       },
-      "notes": "Employer matches 50% of contributions up to 6% of salary. In retirement it covers whatever income does not."
+      "notes": "Employer matches 50% of contributions up to 6% of salary. In retirement it covers whatever income does not.",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "employerContributions": null,
+      "owner": "self",
+      "contributionLimit": null,
+      "catchUp": null,
+      "conversion": null
     },
     "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5": {
       "type": "retirement",
@@ -136,7 +163,17 @@
       "withdrawalType": "end_at_zero",
       "withdrawalValue": 0.0,
       "taxStatus": "contribute_pretax_taxed_when_used",
-      "notes": "Max annual contribution adjusted for inflation; draw to zero by end of life"
+      "notes": "Max annual contribution adjusted for inflation; draw to zero by end of life",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "employerContributions": null,
+      "incomeLink": null,
+      "matching": null,
+      "owner": "self",
+      "contributionLimit": null,
+      "catchUp": null,
+      "conversion": null
     },
     "f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6": {
       "type": "hsa",
@@ -156,7 +193,10 @@
       "employerContribution": 500.0,
       "yearlyReturn": 5.0,
       "taxStatus": "contribute_pretax_untaxed_when_used",
-      "notes": "Withdrawals driven automatically by healthcare expense accounts"
+      "notes": "Withdrawals driven automatically by healthcare expense accounts",
+      "owner": "self",
+      "contributionLimit": null,
+      "catchUp": null
     },
     "a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7": {
       "type": "college",
@@ -174,7 +214,10 @@
       "withdrawalType": "education_expenses",
       "withdrawalValue": 0.0,
       "taxStatus": "contribute_taxed_earnings_untaxed_when_used",
-      "notes": "Pays the College Tuition expense 2035–2038; anything it cannot cover comes out of cash"
+      "notes": "Pays the College Tuition expense 2035–2038; anything it cannot cover comes out of cash",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null
     },
     "d6d6d6d6-d6d6-d6d6-d6d6-d6d6d6d6d6d6": {
       "type": "expense",
@@ -209,7 +252,8 @@
       "expenseValue": 3000.0,
       "isHealthcare": true,
       "scalesWithCol": false,
-      "notes": "Out-of-pocket medical expenses drawn from all HSA accounts automatically"
+      "notes": "Out-of-pocket medical expenses drawn from all HSA accounts automatically",
+      "isEducation": false
     },
     "c9c9c9c9-c9c9-c9c9-c9c9-c9c9c9c9c9c9": {
       "type": "expense",
@@ -221,7 +265,8 @@
       "expenseValue": 55000.0,
       "isHealthcare": false,
       "scalesWithCol": true,
-      "notes": "Food, utilities, clothing, travel — scales to 80% in retirement"
+      "notes": "Food, utilities, clothing, travel — scales to 80% in retirement",
+      "isEducation": false
     },
     "d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0": {
       "type": "expense",
@@ -236,7 +281,8 @@
       "expenseValue": 2400.0,
       "isHealthcare": false,
       "scalesWithCol": false,
-      "notes": "Term life policy; expires at retirement"
+      "notes": "Term life policy; expires at retirement",
+      "isEducation": false
     },
     "e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1": {
       "type": "loan",
@@ -290,7 +336,10 @@
       "withdrawalType": "fixed",
       "withdrawalValue": 5000.0,
       "taxStatus": "contribute_taxed_earnings_untaxed_when_used",
-      "notes": "6-month expense cushion; small annual top-up, minimal draws modeled"
+      "notes": "6-month expense cushion; small annual top-up, minimal draws modeled",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null
     },
     "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4": {
       "type": "savings",
@@ -311,7 +360,10 @@
       "withdrawalType": "fixed_with_inflation",
       "withdrawalValue": 15000.0,
       "taxStatus": "contribute_taxed_earnings_taxed",
-      "notes": "After-tax brokerage; earnings taxed as capital gains each year. Surplus cash above the buffer is swept in here."
+      "notes": "After-tax brokerage; earnings taxed as capital gains each year. Surplus cash above the buffer is swept in here.",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null
     }
   }
 }

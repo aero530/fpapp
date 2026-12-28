@@ -24,7 +24,7 @@ Accounts are simulated in a fixed type order every year (ties within a type brea
 |---|---|---|
 | 1 | `Income` | Salary, wages, or other recurring income. Sets `income` and `income_taxable` for the year. Historical table entries override the computed value. |
 | 2 | `Event` | A single-year windfall (income, optionally taxable) or purchase (expense). |
-| 3 | `Ssa` | Social Security. Pays the benefit, indexed by its cost-of-living adjustment, and reports it as `ssa_benefit`. With `claimAge` set, `base` is the full-retirement-age benefit and the claiming factor (`rules::claiming_factor`) is applied. A `spouseLink` adds spousal and survivor top-ups; an `incomeLink` applies the earnings test; `settings.ssa.benefitCutYear` scales benefits from that year. Runs early so shortfall-driven withdrawals know what it covers. Its taxable share is settled once per year for the household (see below). |
+| 3 | `Ssa` | Social Security. Pays the benefit, indexed by its cost-of-living adjustment, and reports it as `ssa_benefit`. With `claimAge` set, `base` is the full-retirement-age benefit and the claiming factor (`rules::claiming_factor`) is applied. `benefitSource` chooses where the full benefit comes from: `manual` (`base`), `estimate` (worked out from earnings by `ssa_estimate::primary_insurance` — the runner hands the account its owner's Income accounts' pay by year; the account's own `earnings` table takes precedence and unrecorded past years back to `workStartAge` are back-cast with the wage index) or `off`. An estimate is always claim-adjusted, by `claimAge` or else the owner's age in the start year. A `spouseLink` adds spousal and survivor top-ups; an `incomeLink` applies the earnings test; `settings.ssa.benefitCutYear` scales benefits from that year. Runs early so shortfall-driven withdrawals know what it covers. Its taxable share is settled once per year for the household (see below). |
 | 4 | `Expense` | Fixed or inflation-adjusted costs. Contributes to `expense` and `col`. Healthcare and education expenses set `healthcare_expense` / `education_expense` instead. Historical table entries override the computed value. |
 | 5 | `Hsa` | Must run after Expense so it can read `totals.healthcare_expense` and apply HSA funds to cover it. Employee contributions count as an expense and follow the account's tax status (normally a pre-tax deduction). Optional contribution limit with a catch-up from 55. |
 | 6 | `Mortgage` | Payment applied period by period (`amortize_year`), with escrow and PMI. Escrow rises with inflation and by default continues after payoff. PMI drops once LTV falls below the configured threshold. The payoff-year payment is capped at balance + escrow + PMI so the principal actually reaches zero. Reports the home's value (`Account::home_value`) for net worth. |
@@ -117,8 +117,9 @@ or taxable percentages.
 
 1. **Determine simulation order** — build a UUID list by iterating the fixed `AccountType::order()` sequence, sorted by account name within each type.
 2. **Call `account.init()` for each account** — resolves linked-account dates, seeds internal tables from historical user data, and validates configuration.
-3. **Link spouses** — each Social Security account with a `spouseLink` is handed the other account's `SsaSummary`.
-4. **Validate cross-account settings** — the cash sweep target and every conversion target must exist and be the right type.
+3. **Earnings records** — each Social Security account that estimates its benefit (`wants_earnings_record`) is given the sum of its owner's Income accounts by year (`earnings_in`) and computes its `SsaEstimate`. `accounts::ssa_estimates(&data)` runs the plan this far and returns the estimates by uuid.
+4. **Link spouses** — each Social Security account with a `spouseLink` is handed the other account's `SsaSummary`.
+5. **Validate cross-account settings** — the cash sweep target and every conversion target must exist and be the right type.
 
 ### Phase 2 — Year loop
 

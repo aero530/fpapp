@@ -271,6 +271,9 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Fix the modelling issues found in a code review (see `CODE_REVIEW.md`): Social Security indexing and household taxation, shortfall-driven withdrawals, loan and mortgage amortisation
 - Add cash rules: a buffer, sweeping surplus cash into savings, and covering shortfalls from savings
 - Add Social Security claiming age, spousal and survivor benefits, the earnings test and a benefit-cut what-if
+- Estimate Social Security benefits from earnings (or enter your own figure, or switch the benefit off)
+- Saved plans list every setting, including ones left at their default
+- Chart axes show dollar amounts with thousands separators
 - Add a spouse / partner, federal tax brackets by filing status, contribution limits, required minimum distributions, the early-withdrawal penalty and Roth conversions
 - Add education expenses paid from college accounts, one-off events, net worth and CSV export
 - Add a plan-health summary, a today's-dollars view, Monte Carlo analysis and plan comparison to the dashboard

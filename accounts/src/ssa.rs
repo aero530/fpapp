@@ -3,6 +3,45 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::ssa_estimate::{primary_insurance, wage_index};
+
+/// Where a Social Security account's benefit comes from
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BenefitSource {
+    /// The benefit is the figure entered in `base`
+    #[default]
+    Manual,
+    /// The benefit is worked out from the owner's earnings
+    Estimate,
+    /// No benefit is paid (a what-if; the account's settings are kept)
+    Off,
+}
+
+/// A benefit worked out from an earnings record
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
+pub struct SsaEstimate {
+    /// Yearly benefit at full retirement age in today's (year_start)
+    /// dollars: the figure that stands in for `base`
+    pub annual_benefit_today: f64,
+    /// Monthly benefit at full retirement age, in the dollars of the year
+    /// the owner turns 62
+    pub monthly_at_62: f64,
+    /// Average indexed monthly earnings
+    pub aime: f64,
+    /// Year the owner turns 62
+    pub eligibility_year: u32,
+    /// Years taken from the account's own earnings record
+    pub recorded_years: u32,
+    /// Years taken from the plan's income accounts
+    pub plan_years: u32,
+    /// Past years filled in by assuming pay kept pace with average wages
+    pub assumed_years: u32,
+}
+
+fn default_work_start_age() -> u32 {
+    22
+}
 
 /// Social Security Account
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -10,8 +49,22 @@ use super::*;
 pub struct Ssa {
     /// String describing this account
     name: String,
-    /// Annual benefit in today's (year_start) dollars
+    /// Annual benefit in today's (year_start) dollars.  Used when
+    /// `benefit_source` is manual; kept, but not used, otherwise.
     base: f64,
+    /// Enter the benefit, estimate it from earnings, or switch it off
+    #[serde(default)]
+    benefit_source: BenefitSource,
+    /// For an estimate: the age the owner started working.  Past years from
+    /// then on with no earnings on record are assumed to have paid the same
+    /// share of the average wage as the owner earns now.
+    #[serde(default = "default_work_start_age")]
+    work_start_age: u32,
+    /// For an estimate: the owner's Social Security earnings record by year
+    /// (the "taxed Social Security earnings" column of the SSA statement).
+    /// Takes precedence over the plan's income accounts for those years.
+    #[serde(default)]
+    earnings: Table,
     /// Yearly cost-of-living adjustment as a percent.  Benefits are indexed
     /// to inflation by law, so this defaults to the base inflation rate.
     #[serde(default = "default_cola")]
@@ -51,6 +104,9 @@ pub struct Ssa {
     /// The linked spouse's benefit, handed over by the runner after init
     #[serde(skip)]
     spouse: Option<SsaSummary>,
+    /// The benefit worked out from earnings, when the source is an estimate
+    #[serde(skip)]
+    estimate: Option<SsaEstimate>,
 }
 
 /// What a spouse's Social Security account needs to know about this one
@@ -82,13 +138,37 @@ impl Ssa {
         let years = year.saturating_sub(settings.year_start()) as f64;
         f64::powf(1_f64 + cola / 100_f64, years)
     }
-    /// Share of the full benefit paid given the claiming age.  Without a
-    /// claiming age `base` is taken to be the benefit as actually claimed.
-    fn own_factor(&self) -> f64 {
-        match self.claim_age {
-            Some(age) => rules::claiming_factor(age as f64, self.full_retirement_age),
-            None => 1_f64,
+    /// The benefit at full retirement age in year_start dollars: entered,
+    /// estimated from earnings, or nothing
+    fn full_benefit(&self) -> f64 {
+        match self.benefit_source {
+            BenefitSource::Manual => self.base,
+            BenefitSource::Estimate => self
+                .estimate
+                .map(|estimate| estimate.annual_benefit_today)
+                .unwrap_or_default(),
+            BenefitSource::Off => 0_f64,
         }
+    }
+    /// Share of the full benefit paid given the claiming age.
+    ///
+    /// An entered benefit with no claiming age is taken to be the benefit
+    /// as actually claimed.  An estimate is always the benefit at full
+    /// retirement age, so without a claiming age the adjustment follows from
+    /// the age at which the benefit starts.
+    fn own_factor(&self, settings: &Settings) -> f64 {
+        let claim_age = match (self.claim_age, self.benefit_source) {
+            (Some(age), _) => age,
+            (None, BenefitSource::Estimate) => match self.dates.year_in {
+                Some(window) => window
+                    .start
+                    .saturating_sub(settings.year_born_of(self.owner))
+                    .clamp(rules::SSA_EARLIEST_CLAIM_AGE, 70),
+                None => return 1_f64,
+            },
+            (None, _) => return 1_f64,
+        };
+        rules::claiming_factor(claim_age as f64, self.full_retirement_age)
     }
     /// First year of benefits: set by the claiming age when there is one
     fn start_year(&self, settings: &Settings, linked_dates: Option<Dates>) -> u32 {
@@ -116,7 +196,8 @@ impl Ssa {
             return 0_f64;
         }
         let cola = self.cola.value(settings);
-        let mut benefit = self.base * self.own_factor() * Self::growth(cola, year, settings);
+        let mut benefit =
+            self.full_benefit() * self.own_factor(settings) * Self::growth(cola, year, settings);
 
         if let Some(spouse) = &self.spouse {
             let growth = Self::growth(spouse.cola, year, settings);
@@ -193,7 +274,15 @@ impl Account for Ssa {
                 self.name
             );
         }
+        if !(14..=70).contains(&self.work_start_age) {
+            return Err(Error::config(format!(
+                "the age work started must be between 14 and 70 (got {})",
+                self.work_start_age
+            )));
+        }
+        self.earnings.validate_non_negative()?;
         self.spouse = None;
+        self.estimate = None;
         self.analysis = SingleTable::default();
         self.dates = Dates {
             year_in: self.get_range_in(settings, linked_dates),
@@ -225,12 +314,86 @@ impl Account for Ssa {
     fn ssa_summary(&self, settings: &Settings) -> Option<SsaSummary> {
         let window = self.dates.year_in?;
         Some(SsaSummary {
-            full_benefit: self.base,
-            factor: self.own_factor(),
+            full_benefit: self.full_benefit(),
+            factor: self.own_factor(settings),
             cola: self.cola.value(settings),
             start_year: window.start,
             end_year: window.end,
         })
+    }
+    fn owner(&self) -> Owner {
+        self.owner
+    }
+    fn wants_earnings_record(&self) -> bool {
+        self.benefit_source == BenefitSource::Estimate
+    }
+    fn set_earnings_record(&mut self, plan: BTreeMap<u32, f64>, settings: &Settings) {
+        let Some(window) = self.dates.year_in else {
+            return;
+        };
+        let year_born = settings.year_born_of(self.owner);
+        let growth = settings.wage_growth();
+        let first = year_born + self.work_start_age;
+        // earnings count up to the year before the benefit starts
+        let last = window.start.saturating_sub(1);
+
+        // Past years with nothing on record are assumed to have paid the
+        // same share of the average wage as the first year the plan knows:
+        // the first simulated year with pay, else the latest recorded year.
+        let anchor = (settings.year_start()..=last)
+            .find_map(|year| {
+                let pay = plan.get(&year).copied().unwrap_or_default();
+                (pay > 0_f64).then_some((year, pay))
+            })
+            .or_else(|| {
+                self.earnings
+                    .iter()
+                    .filter(|(year, pay)| *year < settings.year_start() && *pay > 0_f64)
+                    .last()
+            });
+
+        let mut record: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut estimate = SsaEstimate::default();
+        for year in first..=last {
+            let pay = if let Some(recorded) = self.earnings.get(year) {
+                estimate.recorded_years += 1;
+                recorded
+            } else if let Some(pay) = plan.get(&year) {
+                estimate.plan_years += 1;
+                *pay
+            } else if year < settings.year_start()
+                && let Some((anchor_year, anchor_pay)) = anchor
+            {
+                estimate.assumed_years += 1;
+                anchor_pay * wage_index(year, growth) / wage_index(anchor_year, growth)
+            } else {
+                continue;
+            };
+            record.insert(year, pay);
+        }
+
+        let insurance = primary_insurance(year_born, &record, growth);
+        // The formula gives the benefit in the dollars of the year the owner
+        // turns 62, with cost-of-living adjustments from then on.  Benefits
+        // here grow by the adjustment from year_start, so restate it in
+        // year_start dollars (taking adjustments out, or adding the ones
+        // already received by someone past 62).
+        let cola = self.cola.value(settings) / 100_f64;
+        let years = settings.year_start() as f64 - insurance.eligibility_year as f64;
+        estimate.annual_benefit_today = insurance.monthly * 12_f64 * f64::powf(1_f64 + cola, years);
+        estimate.monthly_at_62 = insurance.monthly;
+        estimate.aime = insurance.aime;
+        estimate.eligibility_year = insurance.eligibility_year;
+        if insurance.years_counted == 0 {
+            log::warn!(
+                "Social Security account '{}' estimates its benefit from earnings, but its owner has no earnings in the plan — add an income account or an earnings record, or enter the benefit yourself",
+                self.name
+            );
+        }
+        self.estimate = Some(estimate);
+    }
+    fn ssa_estimate(&self) -> Option<SsaEstimate> {
+        self.estimate
     }
     fn spouse_ssa_link(&self) -> Option<String> {
         self.spouse_link.clone()
@@ -280,6 +443,9 @@ mod tests {
         Ssa {
             name: "SSA".into(),
             base: 10000.0,
+            benefit_source: BenefitSource::Manual,
+            work_start_age: 22,
+            earnings: Table::default(),
             cola: default_cola(),
             start_in: YearInput::ConstantInt(2000),
             end_in: YearInput::ConstantInt(2080),
@@ -292,7 +458,156 @@ mod tests {
             analysis: SingleTable::default(),
             dates: Dates::default(),
             spouse: None,
+            estimate: None,
         }
+    }
+
+    /// An account that estimates its benefit, starting at 67 (2047 for the
+    /// test owner born in 1980), handed `pay` for every year from 2000
+    fn estimating(pay: f64) -> (Ssa, BTreeMap<u32, f64>) {
+        let mut account = test_account();
+        account.benefit_source = BenefitSource::Estimate;
+        account.start_in = YearInput::ConstantInt(2047);
+        let plan = (2000..=2079).map(|year| (year, pay)).collect();
+        (account, plan)
+    }
+
+    #[test]
+    fn estimate_replaces_the_entered_benefit() {
+        let settings = test_settings_values();
+        let (mut account, plan) = estimating(40000.0);
+        account.init(None, &settings).unwrap();
+        account.set_earnings_record(plan.clone(), &settings);
+
+        // work from 22 (2002) to the year before the benefit starts (2046)
+        let record: BTreeMap<u32, f64> = plan
+            .into_iter()
+            .filter(|(year, _)| (2002..=2046).contains(year))
+            .collect();
+        let insurance = primary_insurance(1980, &record, settings.wage_growth());
+        assert!(insurance.monthly > 0.0);
+        let estimate = account.ssa_estimate().unwrap();
+        assert_eq!(estimate.eligibility_year, 2042);
+        assert_eq!(estimate.plan_years, 45);
+        assert_eq!(estimate.recorded_years + estimate.assumed_years, 0);
+        // restated from age-62 (2042) dollars to year_start (2000) dollars
+        // at the 5% cost-of-living adjustment
+        let today = insurance.monthly * 12.0 / f64::powi(1.05, 42);
+        assert_approx_eq!(f64, estimate.annual_benefit_today, today, epsilon = 0.001);
+
+        // claimed at 67, the full retirement age: paid in full, with the
+        // adjustment from year_start — the entered 10000 plays no part
+        let impact = account
+            .simulate(2047, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_approx_eq!(
+            f64,
+            impact.ssa_benefit,
+            today * f64::powi(1.05, 47),
+            epsilon = 0.01
+        );
+    }
+
+    #[test]
+    fn estimate_is_reduced_when_the_benefit_starts_early() {
+        let settings = test_settings_values();
+        let (mut full, plan) = estimating(40000.0);
+        full.init(None, &settings).unwrap();
+        full.set_earnings_record(plan.clone(), &settings);
+
+        // starting at 62 with no claiming age given: 70% of the full benefit
+        let (mut early, _) = estimating(40000.0);
+        early.start_in = YearInput::ConstantInt(2042);
+        early.init(None, &settings).unwrap();
+        // identical earnings, so only the claiming reduction differs
+        let through_61: BTreeMap<u32, f64> = plan.iter().map(|(year, pay)| (*year, *pay)).collect();
+        early.set_earnings_record(through_61, &settings);
+        assert_approx_eq!(f64, early.own_factor(&settings), 0.7, epsilon = 1e-9);
+        assert_approx_eq!(f64, full.own_factor(&settings), 1.0, epsilon = 1e-9);
+        let paid = early
+            .simulate(2042, &YearlyTotals::new(), &settings, None)
+            .unwrap()
+            .ssa_benefit;
+        let estimate = early.ssa_estimate().unwrap().annual_benefit_today;
+        assert_approx_eq!(
+            f64,
+            paid,
+            estimate * 0.7 * f64::powi(1.05, 42),
+            epsilon = 0.01
+        );
+    }
+
+    #[test]
+    fn earnings_record_takes_precedence_and_the_past_is_assumed() {
+        let settings = test_settings_values();
+        let (mut account, plan) = estimating(40000.0);
+        // started at 18: 1998 and 1999 are before the plan starts (2000)
+        account.work_start_age = 18;
+        // one of them is on record, and so is a plan year
+        account.earnings = Table(BTreeMap::from([(1999, 12000.0), (2005, 0.0)]));
+        account.init(None, &settings).unwrap();
+        account.set_earnings_record(plan, &settings);
+        let estimate = account.ssa_estimate().unwrap();
+        assert_eq!(estimate.recorded_years, 2);
+        assert_eq!(estimate.assumed_years, 1);
+        assert_eq!(estimate.plan_years, 46);
+
+        // a zero on record really is a zero: the estimate can only fall
+        let (mut plain, plan) = estimating(40000.0);
+        plain.work_start_age = 18;
+        plain.init(None, &settings).unwrap();
+        plain.set_earnings_record(plan, &settings);
+        assert!(
+            estimate.annual_benefit_today <= plain.ssa_estimate().unwrap().annual_benefit_today
+        );
+    }
+
+    #[test]
+    fn no_earnings_gives_no_benefit() {
+        let settings = test_settings_values();
+        let (mut account, _) = estimating(0.0);
+        account.init(None, &settings).unwrap();
+        account.set_earnings_record(BTreeMap::new(), &settings);
+        assert_eq!(account.ssa_estimate().unwrap().annual_benefit_today, 0.0);
+        let impact = account
+            .simulate(2050, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_eq!(impact.ssa_benefit, 0.0);
+    }
+
+    #[test]
+    fn switched_off_pays_nothing_and_keeps_its_settings() {
+        let settings = test_settings_values();
+        let mut account = test_account();
+        account.benefit_source = BenefitSource::Off;
+        account.init(None, &settings).unwrap();
+        assert!(!account.wants_earnings_record());
+        let impact = account
+            .simulate(2010, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_eq!(impact.ssa_benefit, 0.0);
+        assert_eq!(account.base, 10000.0);
+        // nothing for a spouse to draw on either
+        assert_eq!(account.ssa_summary(&settings).unwrap().full_benefit, 0.0);
+    }
+
+    #[test]
+    fn work_start_age_is_validated() {
+        let settings = test_settings_values();
+        let mut account = test_account();
+        account.work_start_age = 5;
+        assert!(account.init(None, &settings).is_err());
+    }
+
+    #[test]
+    fn older_files_default_to_an_entered_benefit() {
+        let account: Ssa = serde_json::from_str(
+            r#"{"name": "SSA", "base": 12000.0, "startIn": 2047, "endIn": 2070}"#,
+        )
+        .unwrap();
+        assert_eq!(account.benefit_source, BenefitSource::Manual);
+        assert_eq!(account.work_start_age, 22);
+        assert!(!account.wants_earnings_record());
     }
 
     #[test]

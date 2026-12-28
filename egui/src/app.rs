@@ -55,6 +55,8 @@ pub struct FpApp {
     /// Results of the last variable-return analysis; dropped when the plan
     /// changes, since they no longer describe it.
     pub monte_carlo: Option<MonteCarloResult>,
+    /// Social Security benefits worked out from earnings, by account uuid.
+    pub ssa_estimates: HashMap<String, accounts::SsaEstimate>,
     /// A second plan to draw alongside this one.
     pub comparison: Option<Comparison>,
     /// Show dashboard amounts with inflation taken out.
@@ -94,6 +96,7 @@ impl FpApp {
             plot_data: HashMap::new(),
             yearly_totals: None,
             monte_carlo: None,
+            ssa_estimates: HashMap::new(),
             comparison: None,
             real_dollars: false,
             error: None,
@@ -206,6 +209,8 @@ impl FpApp {
     }
 
     pub fn run_analysis(&mut self) {
+        // (before the warnings are cleared: the run below repeats any these raise)
+        self.ssa_estimates = crate::analyze::ssa_estimates(&self.data);
         // Capture only the warnings emitted by this run
         self.warning_buffer.clear();
         // the plan changed, so the last variable-return analysis is stale

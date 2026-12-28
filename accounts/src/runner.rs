@@ -1,5 +1,8 @@
-use crate::{Account, AccountType, Dates, Error, PlotDataSet, SimAccount, UserData, YearlyTotals};
-use std::collections::HashMap;
+use crate::{
+    Account, AccountType, Dates, Error, PlotDataSet, SimAccount, SsaEstimate, UserData,
+    YearlyTotals,
+};
+use std::collections::{BTreeMap, HashMap};
 
 /// Per-account plot series keyed by account uuid, plus the aggregate totals
 pub type AnalysisOutput = (HashMap<String, Vec<PlotDataSet>>, YearlyTotals);
@@ -14,92 +17,11 @@ pub(crate) fn run_with(
     mut data: UserData<SimAccount>,
     quiet: bool,
 ) -> Result<AnalysisOutput, Error> {
-    // Reject configurations that would silently produce an empty or corrupt run
-    data.settings.validate()?;
-
-    // Build a deterministic simulation order: the fixed type sequence, then by
-    // account name and uuid within a type (HashMap iteration order must never
-    // influence the results)
-    let mut account_order: Vec<String> = Vec::new();
-    for type_id in AccountType::order().iter() {
-        let mut group: Vec<(String, String)> = data
-            .accounts
-            .iter()
-            .filter(|(_, account)| account.type_id() == *type_id)
-            .map(|(uuid, account)| (account.name(), uuid.clone()))
-            .collect();
-        group.sort();
-        account_order.extend(group.into_iter().map(|(_, uuid)| uuid));
-    }
+    let account_order = prepare(&mut data, quiet)?;
 
     // Inclusive range: year_end() is the user's final year of life, not a past-the-end sentinel
     let years: Vec<u32> = (data.settings.year_start()..=data.settings.year_end()).collect();
     let mut yearly_totals = YearlyTotals::new();
-
-    // Init pass: resolve linked dates and seed analysis tables from historical data
-    for uuid in &account_order {
-        let linked_dates: Option<Dates> = match data
-            .accounts
-            .get(uuid)
-            .ok_or_else(|| Error::internal(format!("account {} missing from map", uuid)))?
-            .link_id()
-        {
-            Some(link_id) => match data.accounts.get(&link_id) {
-                Some(linked) if linked.type_id() == AccountType::Income => Some(Dates {
-                    year_in: linked.get_range_in(&data.settings, None),
-                    year_out: linked.get_range_out(&data.settings, None),
-                }),
-                Some(linked) => {
-                    // Same rule the year loop applies to linked values: only
-                    // Income accounts can be linked, so don't resolve dates
-                    // from a wrong-typed account either
-                    if !quiet {
-                        log::warn!(
-                            "income_link on '{}' points to {:?}, not Income — treating as unlinked",
-                            data.accounts[uuid].name(),
-                            linked.type_id()
-                        );
-                    }
-                    None
-                }
-                None => {
-                    if !quiet {
-                        log::warn!(
-                            "linked account {} not found — treating as unlinked",
-                            link_id
-                        );
-                    }
-                    None
-                }
-            },
-            None => None,
-        };
-
-        let account = data.accounts.get_mut(uuid).unwrap();
-        account
-            .init(linked_dates, &data.settings)
-            .map_err(|e| e.with_context(format!("account '{}'", account.name())))?;
-    }
-
-    // Hand each Social Security account its linked spouse's benefit, for
-    // spousal and survivor benefits
-    for uuid in &account_order {
-        let Some(link) = data.accounts[uuid].spouse_ssa_link() else {
-            continue;
-        };
-        let summary = match data.accounts.get(&link) {
-            Some(spouse) if link != *uuid => spouse.ssa_summary(&data.settings),
-            _ => None,
-        };
-        match summary {
-            Some(summary) => data.accounts.get_mut(uuid).unwrap().set_spouse_ssa(summary),
-            None if !quiet => log::warn!(
-                "the spouse account linked from '{}' is not another Social Security account — ignoring the link",
-                data.accounts[uuid].name()
-            ),
-            None => {}
-        }
-    }
 
     // Resolve link ids once instead of cloning them for every account-year
     let link_ids: HashMap<String, Option<String>> = account_order
@@ -252,6 +174,136 @@ pub(crate) fn run_with(
     }
 
     Ok((plot_data, yearly_totals))
+}
+
+/// Earnings before this year are not looked for (the wage index starts here)
+const EARLIEST_EARNINGS_YEAR: u32 = 1951;
+
+/// Validate the plan, fix the simulation order, initialise every account and
+/// connect the ones that depend on each other.  Returns the account uuids in
+/// simulation order.
+fn prepare(data: &mut UserData<SimAccount>, quiet: bool) -> Result<Vec<String>, Error> {
+    // Reject configurations that would silently produce an empty or corrupt run
+    data.settings.validate()?;
+
+    // Build a deterministic simulation order: the fixed type sequence, then by
+    // account name and uuid within a type (HashMap iteration order must never
+    // influence the results)
+    let mut account_order: Vec<String> = Vec::new();
+    for type_id in AccountType::order().iter() {
+        let mut group: Vec<(String, String)> = data
+            .accounts
+            .iter()
+            .filter(|(_, account)| account.type_id() == *type_id)
+            .map(|(uuid, account)| (account.name(), uuid.clone()))
+            .collect();
+        group.sort();
+        account_order.extend(group.into_iter().map(|(_, uuid)| uuid));
+    }
+
+    // Init pass: resolve linked dates and seed analysis tables from historical data
+    for uuid in &account_order {
+        let linked_dates: Option<Dates> = match data
+            .accounts
+            .get(uuid)
+            .ok_or_else(|| Error::internal(format!("account {} missing from map", uuid)))?
+            .link_id()
+        {
+            Some(link_id) => match data.accounts.get(&link_id) {
+                Some(linked) if linked.type_id() == AccountType::Income => Some(Dates {
+                    year_in: linked.get_range_in(&data.settings, None),
+                    year_out: linked.get_range_out(&data.settings, None),
+                }),
+                Some(linked) => {
+                    // Same rule the year loop applies to linked values: only
+                    // Income accounts can be linked, so don't resolve dates
+                    // from a wrong-typed account either
+                    if !quiet {
+                        log::warn!(
+                            "income_link on '{}' points to {:?}, not Income — treating as unlinked",
+                            data.accounts[uuid].name(),
+                            linked.type_id()
+                        );
+                    }
+                    None
+                }
+                None => {
+                    if !quiet {
+                        log::warn!(
+                            "linked account {} not found — treating as unlinked",
+                            link_id
+                        );
+                    }
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let account = data.accounts.get_mut(uuid).unwrap();
+        account
+            .init(linked_dates, &data.settings)
+            .map_err(|e| e.with_context(format!("account '{}'", account.name())))?;
+    }
+
+    // Give each Social Security account that estimates its benefit its
+    // owner's earnings: the sum of that person's income accounts by year.
+    // This comes before the spouse links, which pass the result on.
+    for uuid in &account_order {
+        if !data.accounts[uuid].wants_earnings_record() {
+            continue;
+        }
+        let owner = data.accounts[uuid].owner();
+        let mut earnings: BTreeMap<u32, f64> = BTreeMap::new();
+        for income_uuid in &account_order {
+            let income = &data.accounts[income_uuid];
+            if income.type_id() != AccountType::Income || income.owner() != owner {
+                continue;
+            }
+            for year in EARLIEST_EARNINGS_YEAR..=data.settings.year_end() {
+                if let Some(pay) = income.earnings_in(year, &data.settings) {
+                    *earnings.entry(year).or_default() += pay;
+                }
+            }
+        }
+        let account = data.accounts.get_mut(uuid).unwrap();
+        account.set_earnings_record(earnings, &data.settings);
+    }
+
+    // Hand each Social Security account its linked spouse's benefit, for
+    // spousal and survivor benefits
+    for uuid in &account_order {
+        let Some(link) = data.accounts[uuid].spouse_ssa_link() else {
+            continue;
+        };
+        let summary = match data.accounts.get(&link) {
+            Some(spouse) if link != *uuid => spouse.ssa_summary(&data.settings),
+            _ => None,
+        };
+        match summary {
+            Some(summary) => data.accounts.get_mut(uuid).unwrap().set_spouse_ssa(summary),
+            None if !quiet => log::warn!(
+                "the spouse account linked from '{}' is not another Social Security account — ignoring the link",
+                data.accounts[uuid].name()
+            ),
+            None => {}
+        }
+    }
+
+    Ok(account_order)
+}
+
+/// The benefit each Social Security account works out from earnings, by
+/// account uuid.  Accounts whose benefit is entered or switched off are not
+/// included.
+pub fn ssa_estimates(data: &UserData<SimAccount>) -> Result<HashMap<String, SsaEstimate>, Error> {
+    let mut data = data.clone();
+    prepare(&mut data, true)?;
+    Ok(data
+        .accounts
+        .iter()
+        .filter_map(|(uuid, account)| Some((uuid.clone(), account.ssa_estimate()?)))
+        .collect())
 }
 
 /// Simulate one account for one year and fold its impact into the totals

@@ -147,6 +147,15 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
                 changed = true;
             }
             ui.end_row();
+
+            ui.label("Real Wage Growth (%):")
+                .on_hover_text("How much faster than inflation average wages grow each year. Used when a Social Security benefit is estimated from earnings, to project the national wage index and the taxable maximum. About 1% historically.");
+            let mut v = settings["ssa"]["wageGrowth"].as_f64().unwrap_or(1.0);
+            if ui.add(egui::DragValue::new(&mut v).speed(0.1).range(-5.0..=10.0).clamp_existing_to_range(false)).changed() {
+                settings["ssa"]["wageGrowth"] = json!(v);
+                changed = true;
+            }
+            ui.end_row();
         });
 
     ui.add_space(12.0);

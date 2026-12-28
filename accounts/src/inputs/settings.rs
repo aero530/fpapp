@@ -31,6 +31,15 @@ pub struct SsaSettings {
     /// Size of that cut as a percent of the benefit
     #[serde(default)]
     pub benefit_cut_percent: f64,
+    /// How much faster than inflation average wages grow, as a percent a
+    /// year.  Used to project the wage index and taxable maximum when a
+    /// benefit is estimated from earnings.
+    #[serde(default = "default_wage_growth")]
+    pub wage_growth: f64,
+}
+
+fn default_wage_growth() -> f64 {
+    1.0
 }
 
 impl SsaSettings {
@@ -241,6 +250,11 @@ impl Settings {
             None => expected,
         }
     }
+    /// Assumed yearly growth of average wages, as a fraction: inflation plus
+    /// the real wage growth set for Social Security estimates
+    pub fn wage_growth(&self) -> f64 {
+        (self.inflation_base + self.ssa.wage_growth) / 100_f64
+    }
     pub fn is_retired(&self, year: u32) -> bool {
         year >= self.year_retire()
     }
@@ -375,6 +389,12 @@ impl Settings {
             return Err(Error::config(format!(
                 "Social Security benefit cut must be between 0 and 100 percent (got {})",
                 self.ssa.benefit_cut_percent
+            )));
+        }
+        if self.wage_growth() <= -1.0 {
+            return Err(Error::config(format!(
+                "real wage growth must keep wages from falling 100% a year (got {})",
+                self.ssa.wage_growth
             )));
         }
         if self.monte_carlo.volatility_ratio < 0.0 {

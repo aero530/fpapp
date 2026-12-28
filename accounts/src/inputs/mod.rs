@@ -62,6 +62,7 @@ pub mod test_fixtures {
                 },
                 benefit_cut_year: None,
                 benefit_cut_percent: 0_f64,
+                wage_growth: 1_f64,
             },
             cash: Default::default(),
             spouse: None,

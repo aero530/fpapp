@@ -118,7 +118,7 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
     let mut changed = false;
 
     match account_type.as_str() {
-        "income" => changed = income::show(ui, &mut account, uuid),
+        "income" => changed = income::show(ui, &mut account, uuid, app),
         "ssa" => changed = ssa::show(ui, &mut account, uuid, app),
         "event" => changed = event::show(ui, &mut account, uuid),
         "retirement" => changed = retirement::show(ui, &mut account, uuid, app),
