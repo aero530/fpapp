@@ -87,12 +87,15 @@ fn plan_checks(data: &Value) -> Vec<Check> {
             Some(Page::Settings),
         ));
     }
-    // balance-holding accounts that start empty and are never paid into
+    // balance-holding accounts that start empty and are never paid into.
+    // One with a recorded balance, even zero, is left alone: a zero on
+    // record is an account paid off, closed or moved elsewhere and kept
+    // for reference
     for type_key in ["savings", "retirement", "hsa", "college"] {
         for (uuid, account) in of_type(type_key) {
             let empty = account["table"]
                 .as_object()
-                .is_none_or(|table| table.values().all(|v| v.as_f64().unwrap_or(0.0) == 0.0));
+                .is_none_or(|table| table.is_empty());
             if empty && account["contributionValue"].as_f64().unwrap_or(0.0) == 0.0 {
                 checks.push(note(
                     format!(
@@ -108,7 +111,7 @@ fn plan_checks(data: &Value) -> Vec<Check> {
         for (uuid, account) in of_type(type_key) {
             let empty = account["table"]
                 .as_object()
-                .is_none_or(|table| table.values().all(|v| v.as_f64().unwrap_or(0.0) == 0.0));
+                .is_none_or(|table| table.is_empty());
             if empty {
                 checks.push(note(
                     format!(
@@ -288,6 +291,9 @@ mod tests {
             "accounts": {
                 "s": { "type": "savings", "name": "Bank", "table": {}, "contributionValue": 0.0 },
                 "l": { "type": "loan", "name": "Car", "table": { "2024": 9000.0 } },
+                "p": { "type": "loan", "name": "Paid Off", "table": { "2020": 0.0 } },
+                "r": { "type": "retirement", "name": "Rolled Over",
+                       "table": { "2016": 500.0, "2017": 0.0 }, "contributionValue": 0.0 },
                 "h": { "type": "hsa", "name": "HSA", "owner": "spouse",
                        "table": { "2024": 10.0 }, "contributionValue": 0.0 }
             }
@@ -296,6 +302,9 @@ mod tests {
         let about = |text: &str| checks.iter().any(|check| check.message.contains(text));
         assert!(about("'Bank' has no starting balance"));
         assert!(!about("'Car' has no amount owed"));
+        // a zero on record is a closed account, not a missing balance
+        assert!(!about("'Paid Off'"));
+        assert!(!about("'Rolled Over'"));
         assert!(about("'HSA' belongs to a spouse"));
         assert!(about("not covered from savings"));
         assert!(about("no Expense accounts"));

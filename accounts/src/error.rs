@@ -86,7 +86,9 @@ pub(crate) fn require_rate_above_neg_100(value: f64, field: &str) -> Result<(), 
 
 /// Say so when an account's newest recorded balance is more than a year
 /// older than the plan's start: it is used as the opening balance as it
-/// stands, with nothing applied for the years in between.
+/// stands, with nothing applied for the years in between.  A balance of
+/// zero is left alone: the account is paid off, or was moved elsewhere, and
+/// is kept for the record.
 pub(crate) fn warn_if_stale(
     table: &crate::simulation::Table,
     name: &str,
@@ -96,7 +98,7 @@ pub(crate) fn warn_if_stale(
     let Some((latest, _)) = table.iter().last() else {
         return;
     };
-    if latest + 1 < year_start {
+    if is_stale(table, year_start) {
         log::warn!(
             "'{}': the latest recorded balance is from {} and is used unchanged as the {} opening balance — add a row for {} to bring it up to date",
             name,
@@ -104,5 +106,34 @@ pub(crate) fn warn_if_stale(
             year_start,
             year_start - 1
         );
+    }
+}
+
+/// Whether the newest recorded balance is non-zero and more than a year
+/// older than `year_start`
+fn is_stale(table: &crate::simulation::Table, year_start: u32) -> bool {
+    table
+        .iter()
+        .last()
+        .is_some_and(|(latest, balance)| latest + 1 < year_start && balance != 0.0)
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use crate::simulation::Table;
+
+    fn stale(rows: &[(u32, f64)], year_start: u32) -> bool {
+        let table = Table(rows.iter().copied().collect());
+        super::is_stale(&table, year_start)
+    }
+
+    #[test]
+    fn an_old_balance_is_stale_unless_it_is_zero() {
+        assert!(stale(&[(2020, 5000.0)], 2026));
+        // last year's balance is up to date
+        assert!(!stale(&[(2025, 5000.0)], 2026));
+        // paid off or rolled over: kept for the record, nothing to update
+        assert!(!stale(&[(2019, 5000.0), (2020, 0.0)], 2026));
+        assert!(!stale(&[], 2026));
     }
 }
