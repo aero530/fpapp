@@ -17,6 +17,12 @@
         "low": 50.0,
         "high": 85.0
       }
+    },
+    "cash": {
+      "buffer": 20000.0,
+      "sweepTo": "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4",
+      "coverShortfalls": true,
+      "shortfallOrder": []
     }
   },
   "accounts": {
@@ -29,7 +35,10 @@
       },
       "base": 100000.0,
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "raise": 3.0,
       "notes": "Software engineer — merit raises tracked historically, 3% modeled going forward"
     },
@@ -39,7 +48,10 @@
       "table": {},
       "base": 78000.0,
       "startIn": 2025,
-      "endIn": { "base": "yearRetire", "delta": -2 },
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -2
+      },
       "raise": "inflationBase",
       "notes": "Plans to stop working two years before Alex"
     },
@@ -47,9 +59,10 @@
       "type": "ssa",
       "name": "Alex's Social Security",
       "base": 24000.0,
+      "cola": "inflationBase",
       "startIn": "yearRetire",
       "endIn": "yearDie",
-      "notes": "Based on estimated SSA benefit at full retirement age"
+      "notes": "Estimated benefit at full retirement age, in today's dollars; rises with inflation"
     },
     "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4": {
       "type": "retirement",
@@ -58,7 +71,10 @@
         "2024": 125000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
       "endOut": "yearDie",
       "contributionValue": 5.0,
@@ -72,14 +88,17 @@
         "amount": 50.0,
         "limit": 6.0
       },
-      "notes": "Employer matches 50% of contributions up to 6% of salary"
+      "notes": "Employer matches 50% of contributions up to 6% of salary. In retirement it covers whatever income does not."
     },
     "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5": {
       "type": "retirement",
       "name": "Traditional IRA",
       "table": {},
       "startIn": "yearStart",
-      "endIn": { "base": "yearRetire", "delta": -1 },
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
       "endOut": "yearDie",
       "contributionValue": 7000.0,
@@ -97,7 +116,10 @@
         "2024": 8000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearStart",
       "endOut": "yearDie",
       "contributionValue": 4150.0,
@@ -154,7 +176,10 @@
       "name": "Life Insurance Premium",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearRetire",
+      "endOut": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "expenseType": "fixed",
       "expenseValue": 2400.0,
       "isHealthcare": false,
@@ -189,7 +214,9 @@
       "mortgageInsurance": 1500.0,
       "ltvLimit": 80.0,
       "escrowValue": 4200.0,
+      "escrowAfterPayoff": true,
       "homeValue": 420000.0,
+      "homeAppreciation": "inflationBase",
       "notes": "30-year fixed; PMI drops once balance falls below 80% LTV"
     },
     "a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3": {
@@ -199,7 +226,10 @@
         "2025": 25000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearStart",
       "endOut": "yearDie",
       "contributionValue": 3000.0,
@@ -217,7 +247,10 @@
         "2025": 45000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
       "endOut": "yearDie",
       "contributionValue": 10000.0,
@@ -226,7 +259,7 @@
       "withdrawalType": "fixed_with_inflation",
       "withdrawalValue": 15000.0,
       "taxStatus": "contribute_taxed_earnings_taxed",
-      "notes": "After-tax brokerage; earnings taxed as capital gains each year"
+      "notes": "After-tax brokerage; earnings taxed as capital gains each year. Surplus cash above the buffer is swept in here."
     }
   }
 }

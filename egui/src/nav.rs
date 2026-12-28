@@ -2,7 +2,7 @@ use eframe::egui;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::app::{FpApp, Page};
+use crate::app::{FpApp, Page, PendingAction};
 use crate::platform::{self, SaveMode};
 
 const ACCOUNT_TYPES: &[(&str, &str)] = &[
@@ -106,10 +106,10 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("New").clicked() {
-                    new_file(app);
+                    request_new(app);
                 }
                 if ui.button("Open...").clicked() {
-                    open_file(app);
+                    request_open(app);
                 }
             });
             let can_save = !app.data.is_null();
@@ -128,6 +128,10 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                 }
             });
 
+            if app.modified {
+                ui.weak("● Unsaved changes");
+            }
+
             if let Some(err) = &app.error.clone() {
                 ui.add_space(4.0);
                 ui.colored_label(egui::Color32::from_rgb(220, 60, 60), format!("⚠ {}", err));
@@ -142,15 +146,28 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
             // were worked around rather than aborting the run)
             if !app.warnings.is_empty() {
                 const MAX_SHOWN: usize = 4;
+                let warning_color = egui::Color32::from_rgb(220, 150, 40);
                 ui.add_space(4.0);
                 for warning in app.warnings.iter().take(MAX_SHOWN) {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(220, 150, 40),
-                        format!("⚠ {}", warning),
-                    );
+                    ui.colored_label(warning_color, format!("⚠ {}", warning));
                 }
                 if app.warnings.len() > MAX_SHOWN {
-                    ui.weak(format!("… and {} more", app.warnings.len() - MAX_SHOWN));
+                    // the rest stay one click away instead of being dropped
+                    egui::CollapsingHeader::new(format!(
+                        "… and {} more",
+                        app.warnings.len() - MAX_SHOWN
+                    ))
+                    .id_salt("more_warnings")
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("more_warnings_scroll")
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                for warning in app.warnings.iter().skip(MAX_SHOWN) {
+                                    ui.colored_label(warning_color, format!("⚠ {}", warning));
+                                }
+                            });
+                    });
                 }
             }
         });
@@ -171,14 +188,41 @@ fn default_plan(year_start: u32) -> serde_json::Value {
             "ssa": {
                 "breakpoints": { "low": 25000.0, "high": 34000.0 },
                 "taxableIncomePercentage": { "low": 50.0, "high": 85.0 }
+            },
+            // a new plan draws on savings when cash runs short; choosing an
+            // account to sweep surplus cash into is left to the user
+            "cash": {
+                "buffer": 0.0,
+                "sweepTo": null,
+                "coverShortfalls": true,
+                "shortfallOrder": []
             }
         },
         "accounts": {}
     })
 }
 
+/// "New", unless that would throw away unsaved edits — then ask first.
+pub fn request_new(app: &mut FpApp) {
+    if app.modified {
+        app.pending = Some(PendingAction::New);
+    } else {
+        new_file(app);
+    }
+}
+
+/// "Open...", unless that would throw away unsaved edits — then ask first.
+pub fn request_open(app: &mut FpApp) {
+    if app.modified {
+        app.pending = Some(PendingAction::Open);
+    } else {
+        open_file(app);
+    }
+}
+
 /// Start a new plan with sensible default settings and no accounts.
 pub fn new_file(app: &mut FpApp) {
+    app.mark_loaded();
     app.data = default_plan(platform::current_year());
     app.file_path = None;
     app.file_name = None;
@@ -246,7 +290,9 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "table": {},
             "base": 0.0,
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            // year ranges are inclusive: the last working year is the one
+            // before retirement, when withdrawals and benefits begin
+            "endIn": {"base": "yearRetire", "delta": -1},
             "raise": 3.0,
             "notes": null
         }),
@@ -255,6 +301,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "type": "ssa",
             "name": "Social Security",
             "base": 0.0,
+            "cola": "inflationBase",
             "startIn": "yearRetire",
             "endIn": "yearDie",
             "notes": null
@@ -264,7 +311,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Retirement",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
             "endOut": "yearDie",
             "contributionValue": 10000.0,
@@ -282,7 +329,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New HSA",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearStart",
             "endOut": "yearDie",
             "contributionValue": 3000.0,
@@ -345,7 +392,9 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "mortgageInsurance": 0.0,
             "ltvLimit": 80.0,
             "escrowValue": 300.0,
+            "escrowAfterPayoff": true,
             "homeValue": 400000.0,
+            "homeAppreciation": "inflationBase",
             "notes": null
         }),
         "savings" => json!({
@@ -353,7 +402,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Savings",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
             "endOut": "yearDie",
             "contributionValue": 5000.0,
@@ -380,6 +429,20 @@ mod tests {
         let data: accounts::UserData<accounts::SimAccount> =
             serde_json::from_value(plan).expect("default plan does not deserialize");
         accounts::run(data).expect("default plan does not simulate");
+    }
+
+    #[test]
+    fn default_templates_do_not_overlap_work_and_retirement() {
+        // Year ranges are inclusive, so money must stop flowing in the year
+        // before withdrawals and benefits begin at yearRetire.
+        let last_working_year = json!({"base": "yearRetire", "delta": -1});
+        for type_key in ["income", "retirement", "hsa", "savings"] {
+            assert_eq!(
+                default_account(type_key)["endIn"],
+                last_working_year,
+                "{type_key}"
+            );
+        }
     }
 
     #[test]

@@ -42,6 +42,8 @@ All data is stored in a single JSON file. The app does not auto-save.
 | **Save** | Save to the currently open file (disabled until a plan is open) |
 | **Save As…** | Save to a new file |
 
+The sidebar shows **● Unsaved changes** whenever the plan has edits that are not in the file. **New**, **Open…** and closing the window ask before discarding them.
+
 Start fresh by clicking **New** (also offered on the welcome screen). The Settings page opens with sensible defaults — adjust them, add your accounts, then click **Save As…** to choose where the file lives. You can maintain separate files for different scenarios.
 
 ### In the browser
@@ -57,8 +59,9 @@ the file dialogs:
 - In other browsers, or on a plain `http://` address, every save is a download
   into your downloads folder instead.
 
-Edits live in the browser tab until you save. Reloading or closing the tab
-discards unsaved changes, with no warning.
+Edits live in the browser tab until you save. **New** and **Open…** ask before
+discarding them, but reloading or closing the tab does not — the browser gives
+the page no chance to ask.
 
 ---
 
@@ -88,16 +91,29 @@ The derived values **Retire in** and **End year** are shown below the form for q
 
 ### Social Security (SSA)
 
-The taxable fraction of Social Security benefits is interpolated linearly between two income breakpoints.
+How much of your Social Security is taxable is worked out once a year for the whole household, following the IRS worksheet (Publication 915). *Combined income* is your other taxable income (wages, traditional withdrawals and realised gains, less pre-tax contributions) plus half of all benefits. Roth withdrawals and money taken out of after-tax savings do not count.
 
 | Field | Description |
 |---|---|
-| **SSA Breakpoint Low ($)** | Combined income below this amount → 0% of SSA benefits are taxable. |
-| **SSA Breakpoint High ($)** | Combined income above this amount → the maximum taxable fraction applies. |
-| **SSA Taxable % (Low)** | Taxable fraction when income is between the two breakpoints. |
-| **SSA Taxable % (High)** | Taxable fraction when income is above the high breakpoint. |
+| **SSA Breakpoint Low ($)** | Combined income up to this amount → no benefits are taxable. |
+| **SSA Breakpoint High ($)** | Combined income above this amount → the higher tier applies. |
+| **SSA Taxable % (Low)** | Share of the combined income between the two breakpoints that becomes taxable (capped at this share of the benefits). |
+| **SSA Taxable % (High)** | Share of the combined income above the high breakpoint that becomes taxable. Also the most of your benefits that can ever be taxed. |
 
-For 2024 the IRS thresholds are $25,000 / $34,000 for single filers and $32,000 / $44,000 for married filing jointly, with taxable fractions of 50% and 85%.
+The federal thresholds are $25,000 / $34,000 for single filers and $32,000 / $44,000 for married filing jointly, with tiers of 50% and 85%. They are fixed in law and are not raised with inflation, so leave them as they are for future years.
+
+### Cash
+
+Everything you earn lands in a cash balance, and everything you spend comes out of it. These rules decide what happens to the difference.
+
+| Field | Description |
+|---|---|
+| **Cash Buffer ($)** | Cash to keep on hand. |
+| **Sweep Surplus Cash Into** | A Savings account that receives any cash above the buffer at the end of each year, so it earns a return. *None* leaves surplus cash where it is, earning nothing. |
+| **Cover cash shortfalls from savings** | When a year's spending is more than its income, withdraw the difference (plus any tax the withdrawal causes) from savings, bringing cash back up to the buffer. Without it, cash simply goes negative. |
+| **Shortfall order** | Shown when covering shortfalls. Accounts are drawn on from the top down; the default is Savings accounts, then Retirement accounts, each by name. Use ▲ ▼ to change it. |
+
+If cash goes negative in any year, or savings run out, a warning naming the year appears in the sidebar.
 
 ---
 
@@ -136,20 +152,21 @@ Salary, wages, or any other regular earned income.
 | **Name** | Label shown in the sidebar and charts. |
 | **Base Pay ($)** | Annual income in today's dollars. |
 | **Start Year** | First year income is received. |
-| **End Year** | Last year income is received (inclusive). Typically `yearRetire`. |
-| **Yearly Raise (%)** | Annual percentage increase in pay. Can be a number (`3.5`) or `inflationBase` to track the inflation rate. |
+| **End Year** | Last year income is received (inclusive). Typically `yearRetire-1`: your last working year is the one before retirement. |
+| **Yearly Raise (%)** | Annual percentage increase in pay. Can be a number (`3.5`) or `inflationBase` to track the inflation rate. Raises start counting from Year Start (or from the Start Year, if the job begins later), so enter Base Pay as it is today. |
 | **Notes** | Free text for your own reference. |
 
 ---
 
 ### Social Security (SSA)
 
-Social Security retirement benefits. The taxable portion is calculated each year based on your total income and the SSA breakpoints in Settings.
+Social Security retirement benefits. Add one account per person; the taxable portion is calculated once a year across all of them, using the breakpoints in Settings.
 
 | Field | Description |
 |---|---|
 | **Name** | Label shown in the sidebar and charts. |
-| **Base Benefit ($)** | Annual benefit amount in today's dollars. |
+| **Annual Benefit ($/yr)** | Yearly benefit in today's dollars — twelve times the monthly figure on your Social Security statement. |
+| **Cost-of-Living Adj. (%)** | Yearly increase applied to the benefit from Year Start. Benefits are indexed to inflation, so this is normally `inflationBase`. |
 | **Start Year** | Year benefits begin. Typically `yearRetire`. |
 | **End Year** | Year benefits end. Typically `yearDie`. |
 | **Notes** | Free text for your own reference. |
@@ -179,9 +196,9 @@ Tax-advantaged savings accounts: 401(k), IRA, Roth IRA, etc.
 
 | Option | Behaviour |
 |---|---|
-| Fixed Amount | The same dollar amount every year (in today's dollars). |
-| % of Income | A percentage of the linked income account's value for that year. Without an Income Link, the percentage applies to the total income for the year instead. |
-| Fixed + Inflation | The amount grows with the inflation rate from Year Start. |
+| Fixed Amount | The same dollar amount every year. It is **not** raised for inflation, so its buying power shrinks over time. |
+| % of Income | A percentage of the linked income account's value for that year. Without an Income Link, the percentage applies to all wages for the year (Income accounts only — not withdrawals or Social Security). |
+| Fixed + Inflation | An amount in today's dollars, raised with the inflation rate each year from Year Start. |
 
 **Withdrawal types:**
 
@@ -189,8 +206,8 @@ Tax-advantaged savings accounts: 401(k), IRA, Roth IRA, etc.
 |---|---|
 | Fixed Amount | The same dollar amount every year. |
 | Fixed + Inflation | The amount grows with inflation from Year Start. |
-| Draw Down to Zero | Calculates equal annual withdrawals so the balance reaches zero by the Withdrawal End year. |
-| Fraction of Savings | Withdraws an amount proportional to this account's share of total savings, scaled by your cost-of-living spending. |
+| Draw Down to Zero | Each year withdraws the balance divided by the years left, so the account is empty at the Withdrawal End year. With a positive return the withdrawals rise from year to year. |
+| Cover Shortfall | Withdraws what the year needs: expenses, debt payments and tax, less income already received (wages, Social Security, other withdrawals) and any cash above the buffer. Accounts using this option share the amount in proportion to their balances, and a Traditional account withdraws extra to pay the tax its own withdrawal causes. In files this option is still called `col_frac_of_savings`. |
 | Other | No automatic withdrawals. Use for accounts you only contribute to. |
 
 **Tax status:**
@@ -198,7 +215,8 @@ Tax-advantaged savings accounts: 401(k), IRA, Roth IRA, etc.
 | Option | Description |
 |---|---|
 | Roth | Contributions from after-tax income; withdrawals are tax-free. |
-| Taxed Both Ways | Taxed on the way in and on the way out. |
+| Taxed Yearly (earnings as capital gains) | After-tax contributions; each year's earnings are taxed at the capital-gains rate. Use for a brokerage account. |
+| Taxed Yearly (interest as income) | After-tax contributions; each year's interest is taxed as ordinary income. Use for bank savings, CDs and bonds. |
 | Traditional | Contributions reduce taxable income; withdrawals are taxed as ordinary income. |
 | Tax-Free (HSA/529) | Pre-tax contributions; withdrawals are tax-free. |
 
@@ -215,7 +233,7 @@ Funds contributed pre-tax and used to pay healthcare expenses tax-free. HSA acco
 | **Withdrawal Start / End** | Years when HSA funds can be used to cover healthcare costs. |
 | **Contribution Type** | Fixed Amount, % of Income, or Fixed + Inflation. |
 | **Contribution Value** | Your annual contribution in today's dollars. |
-| **Employer Contribution ($)** | Employer's fixed annual contribution in today's dollars. |
+| **Employer Contribution ($)** | Employer's annual contribution. It is raised with inflation when the Contribution Type is *Fixed + Inflation*, and stays level otherwise. |
 | **Yearly Return (%)** | Investment return on the HSA balance. |
 | **Tax Status** | Fixed to *Tax-Free (HSA)* — pre-tax contributions (a deduction), tax-free withdrawals for healthcare. |
 | **Notes** | Free text for your own reference. |
@@ -275,7 +293,7 @@ Any non-mortgage debt: auto loans, student loans, personal loans.
 | **End Year** | Last year payments are made. |
 | **Payment Type** | Fixed Amount or Fixed + Inflation. |
 | **Annual Payment ($)** | Total yearly payment amount in today's dollars. |
-| **Interest Rate (%)** | Annual percentage rate (APR). Accepts a number or the `inflationBase` keyword. |
+| **Interest Rate (%)** | Annual percentage rate (APR), charged monthly on what is still owed. Accepts a number or the `inflationBase` keyword. |
 | **Notes** | Free text for your own reference. |
 
 The simulation calculates how much of each payment covers interest versus principal. The outstanding balance is tracked internally.
@@ -294,13 +312,15 @@ Home loan with support for escrow, mortgage insurance (PMI), and LTV-based PMI r
 | **Start Year** | First year payments are made. |
 | **End Year** | Loan payoff year. |
 | **Payment Type** | Fixed Amount or Fixed + Inflation. |
-| **Annual Payment ($)** | Total yearly payment including principal, interest, escrow, and mortgage insurance. |
-| **Interest Rate (%)** | APR, compounded at the frequency set by Compound Periods/Year. Accepts a number or the `inflationBase` keyword. |
-| **Compound Periods/Year** | `12` for monthly compounding (standard), `1` for annual. |
+| **Annual Payment ($)** | Total yearly payment including principal, interest, escrow, and mortgage insurance — twelve times your monthly payment. |
+| **Interest Rate (%)** | APR. Accepts a number or the `inflationBase` keyword. |
+| **Compound Periods/Year** | Payments per year: `12` for a standard monthly mortgage. Interest is charged each period on what is still owed, so the balance follows your lender's schedule. |
 | **Mortgage Insurance ($)** | Annual PMI premium in today's dollars. Applied each year until the LTV drops below the limit. |
 | **LTV Limit (%)** | Loan-to-value ratio at which PMI is no longer required (typically 80%). |
-| **Escrow ($/yr)** | Annual property tax and insurance amount held in escrow. |
+| **Escrow ($/yr)** | Annual property tax and homeowner's insurance, in today's dollars. The Annual Payment is assumed to include this amount; the cost rises with inflation and the increase is added to what you pay. |
+| **Keep paying escrow costs after payoff** | Checked by default: property tax and insurance continue for as long as you own the home, including after the End Year. Uncheck if you plan to sell when the mortgage ends. |
 | **Home Value ($)** | Current home value, used to calculate the loan-to-value ratio for PMI. |
+| **Home Appreciation (%)** | Yearly change in the home's value. A number or `inflationBase`. |
 | **Notes** | Free text for your own reference. |
 
 ---
@@ -317,9 +337,9 @@ General-purpose savings or brokerage accounts: taxable investment accounts, mone
 | **Contribution Type** | Fixed Amount, % of Income, or Fixed + Inflation. |
 | **Contribution Value** | Annual contribution in today's dollars. |
 | **Yearly Return (%)** | Expected annual return. |
-| **Withdrawal Type** | Fixed Amount, Fixed + Inflation, Draw Down to Zero, Fraction of Savings, or Other. |
-| **Withdrawal Value** | Annual withdrawal when not drawing down to zero. |
-| **Tax Status** | Roth, Taxed Both Ways, Traditional, or Tax-Free. |
+| **Withdrawal Type** | Fixed Amount, Fixed + Inflation, Draw Down to Zero, Cover Shortfall, or Other. |
+| **Withdrawal Value** | Annual withdrawal for Fixed Amount and Fixed + Inflation. |
+| **Tax Status** | Roth, Taxed Yearly (either kind), Traditional, or Tax-Free. |
 | **Notes** | Free text for your own reference. |
 
 ---
@@ -334,6 +354,7 @@ Every account except Social Security has a **Historical Data** table at the bott
 What the amount means, and whether it can be negative, depends on the account type:
 
 - **Balance accounts** (Retirement, Savings, HSA, College, Loan, Mortgage): the account balance, which must be zero or greater. For a year *before* the simulation starts, enter the end-of-year balance — it becomes the opening balance when the simulation begins. For a year *inside* the simulation window, the value is used as that year's **opening** balance, and the year's earnings, contributions, withdrawals, and payments are applied on top of it.
+- **Recorded contributions, earnings and withdrawals** stored in a file for a year inside the simulation window are replaced by the simulated amounts for that year.
 - **Flow accounts** (Income, Expense): the actual amount earned or spent that year. A recorded actual replaces the computed value for that year — even if the year falls outside the account's start/end window. These can be negative: a net-loss year for an Income account, or a refund/credit year for an Expense account, are both legitimate. The one exception is an Expense marked **Healthcare expense** — its historical amounts must be zero or greater, since a negative healthcare cost cannot be reconciled against HSA coverage.
 
 Historical data is particularly useful for existing retirement accounts, HSA balances, or outstanding loan principals. Years before the first simulated year appear in the account's Projection chart but are otherwise only used to seed opening balances.
@@ -360,11 +381,12 @@ Each account's own chart is shown at the bottom of its form page under **Project
 The simulator favors clarity over tax-code fidelity. Keep these simplifications in mind when comparing its output against other tools:
 
 - **Flat tax rates.** A single marginal income-tax rate and a single capital-gains rate apply to every year — no brackets, standard deduction, or payroll (FICA) taxes. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
-- **Social Security combined income.** The taxable-benefit calculation counts *all* income for the year, including Roth withdrawals, which the real IRS rules exclude. Plans funded mainly from Roth accounts in retirement will show more SSA tax than the actual rules produce.
+- **Social Security.** Benefits are whatever you enter, raised by the cost-of-living adjustment; the app does not estimate them from your earnings record. State taxes on benefits are not modelled.
 - **Employer match follows the account's tax status.** A match into a Roth account is modeled as Roth money (never taxed). Real employer matches are pre-tax and taxed at withdrawal.
-- **"Taxed Both Ways" accounts realize gains annually.** All investment earnings are taxed in the year they are earned at the capital-gains rate — there is no deferral or cost-basis tracking.
+- **"Taxed Yearly" accounts realize earnings annually.** All earnings are taxed in the year they are earned — there is no deferral or cost-basis tracking.
 - **College withdrawals settle off-ledger.** Withdrawals are assumed to exactly pay education costs; see the note in the College section about not double-counting tuition.
-- **Annual timing.** All flows happen once per year: a full year of interest accrues before the year's loan or mortgage payment is applied, so debt interest is slightly overstated compared to monthly payments. Escrow stays constant over time and stops when the mortgage is paid off.
+- **Annual timing.** Results are reported once per year. Loans and mortgages are the exception inside the year: interest and payments are applied period by period, so balances match a lender's schedule. Contributions and withdrawals elsewhere happen once, after the year's earnings.
+- **Shortfall withdrawals estimate tax once.** *Cover Shortfall* sizes withdrawals from the income known at that point in the year. Any small remainder is picked up by *Cover cash shortfalls from savings*, if that is on.
 - **Non-amortizing debt is flagged, not fixed.** If a loan or mortgage payment doesn't cover its interest, or the payment window ends with a balance outstanding, the simulation continues and a warning appears in the sidebar.
 
 ---
@@ -373,10 +395,12 @@ The simulator favors clarity over tax-code fidelity. Keep these simplifications 
 
 **Link retirement contributions to income.** Set Contribution Type to *% of Income* and select your salary under Income Link. This keeps contributions proportional to your pay automatically.
 
-**Use "Draw Down to Zero" for retirement accounts.** When you don't know your exact withdrawal amount, this option calculates equal annual withdrawals that exhaust the balance precisely by the Withdrawal End year.
+**Use "Cover Shortfall" for the accounts you will live on.** It withdraws only what your other income does not cover. Use "Draw Down to Zero" instead when you want an account emptied by a set year regardless of need.
+
+**Put idle cash to work.** In Settings, choose a savings account under *Sweep Surplus Cash Into*; otherwise surplus income accumulates as cash earning nothing.
 
 **Mark medical costs as healthcare expenses.** Create your HSA account, then open each medical Expense and check *Healthcare expense*. The simulation will draw from your HSA accounts first and charge any remainder to your cash balance.
 
 **Hover over any field label for a tooltip** explaining what the field does and what units it expects.
 
-**All dollar amounts are in today's dollars** unless stated otherwise. The simulation applies inflation automatically when you select *Fixed + Inflation* as a contribution or expense type.
+**Enter amounts as they are today.** Charts show future (inflated) dollars. Income grows by its raise, Social Security by its cost-of-living adjustment, and escrow by inflation automatically. For contributions, withdrawals, expenses and payments, choose *Fixed + Inflation* to have the amount keep pace with inflation — *Fixed Amount* stays at the same number of dollars forever.

@@ -74,9 +74,9 @@ pub(super) fn contribution_rows(
         CONTRIBUTION_OPTIONS,
         &format!("{}_ct_{}", id_prefix, uuid),
         "How money is put into the account:\n\
-         Fixed Amount — fixed dollar amount\n\
-         % of Income — percent of total income\n\
-         Fixed + Inflation — fixed amount adjusted for inflation",
+         Fixed Amount — the same dollar amount every year (not raised for inflation)\n\
+         % of Income — percent of the linked income, or of all wages when unlinked\n\
+         Fixed + Inflation — an amount in today's dollars, raised with inflation each year",
     );
     ui.end_row();
     c |= widgets::f64_field(
@@ -85,7 +85,7 @@ pub(super) fn contribution_rows(
         a,
         "contributionValue",
         value_speed,
-        "Amount put into this account every year [in today's dollars]",
+        "Amount put into this account every year (a percent for % of Income)",
     );
     ui.end_row();
     c
@@ -131,7 +131,7 @@ pub(super) fn withdrawal_rows(
         a,
         "withdrawalValue",
         500.0,
-        "How much money to take out per year [in today's dollars]",
+        "How much money to take out per year (used by Fixed Amount and Fixed + Inflation)",
     );
     ui.end_row();
     c
@@ -161,21 +161,22 @@ pub(super) fn tax_status_row(
 
 pub(super) const TAX_STATUS_TOOLTIP: &str = "How taxes impact this account:\n\
      Roth — paid with after-tax income, tax-free withdrawals\n\
-     Taxed Both Ways — taxed on contributions, earnings taxed as capital gains\n\
+     Taxed Yearly (capital gains) — after-tax contributions, each year's earnings taxed at the capital-gains rate\n\
+     Taxed Yearly (interest as income) — after-tax contributions, each year's interest taxed as ordinary income\n\
      Traditional — pre-tax contributions, taxed on withdrawal\n\
      Tax-Free (HSA/529) — pre-tax contributions, tax-free withdrawals";
 
 pub(super) const WITHDRAWAL_TOOLTIP: &str = "How money is taken out of the account:\n\
-     Fixed Amount — fixed dollar amount\n\
-     Fixed + Inflation — fixed amount adjusted for inflation\n\
-     Draw Down to Zero — equal amounts so balance reaches zero at end\n\
-     Fraction of Savings — proportional to total savings\n\
+     Fixed Amount — the same dollar amount every year\n\
+     Fixed + Inflation — an amount in today's dollars, raised with inflation\n\
+     Draw Down to Zero — the balance divided by the years left, so it is empty at the end year\n\
+     Cover Shortfall — whatever the year's income does not cover, shared between the accounts using this option by balance\n\
      Other — no automatic withdrawals";
 
 pub(super) const COLLEGE_WITHDRAWAL_TOOLTIP: &str = "How money is taken out of the account:\n\
-     Fixed Amount — fixed dollar amount\n\
-     Fixed + Inflation — fixed amount adjusted for inflation\n\
-     Draw Down to Zero — equal amounts so balance reaches zero at end\n\
+     Fixed Amount — the same dollar amount every year\n\
+     Fixed + Inflation — an amount in today's dollars, raised with inflation\n\
+     Draw Down to Zero — the balance divided by the years left, so it is empty at the end year\n\
      Other — no automatic withdrawals";
 
 pub(super) fn notes_row(ui: &mut egui::Ui, a: &mut Value) -> bool {

@@ -103,6 +103,7 @@ impl Account for Income {
             return Ok(YearlyImpact {
                 income: actual,
                 income_taxable: actual,
+                earned_income: actual,
                 ..Default::default()
             });
         }
@@ -111,9 +112,13 @@ impl Account for Income {
 
         // Calculate earnings
         if year_in.contains(year) {
+            // The base is in today's (year_start) dollars, so raises compound
+            // from the later of the job's start and the start of the
+            // simulation — a job that began years ago must not have its past
+            // raises applied a second time.
             let raise = self.raise.value(settings) / 100.0 + 1.0;
-            result.earning =
-                self.base * f64::powf(raise, year.saturating_sub(year_in.start) as f64);
+            let raises_from = year_in.start.max(settings.year_start());
+            result.earning = self.base * f64::powf(raise, year.saturating_sub(raises_from) as f64);
         }
 
         // Add earnings to value tables
@@ -122,6 +127,7 @@ impl Account for Income {
         Ok(YearlyImpact {
             income_taxable: result.earning,
             income: result.earning,
+            earned_income: result.earning,
             ..Default::default()
         })
     }
@@ -169,6 +175,35 @@ mod tests {
         let totals = YearlyTotals::new();
         let impact = account.simulate(2002, &totals, &settings, None).unwrap();
         assert_approx_eq!(f64, impact.income, 0.0);
+    }
+
+    #[test]
+    fn raises_compound_from_the_simulation_start_for_an_existing_job() {
+        // The job began in 1990 but the simulation (and the base, in today's
+        // dollars) starts in 2000: the first simulated year pays the base.
+        let mut account = test_account(Table::default());
+        account.start_in = YearInput::ConstantInt(1990);
+        account.raise = PercentInput::ConstantFloat(10.0);
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        let impact = account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 1000.0);
+        assert_approx_eq!(f64, impact.earned_income, 1000.0);
+        let impact = account.simulate(2002, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 1210.0);
+    }
+
+    #[test]
+    fn raises_compound_from_the_start_of_a_future_job() {
+        let mut account = test_account(Table::default());
+        account.raise = PercentInput::ConstantFloat(10.0);
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        // starts 2005
+        let impact = account.simulate(2006, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income, 1100.0);
     }
 
     #[test]

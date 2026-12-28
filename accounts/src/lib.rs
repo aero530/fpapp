@@ -88,6 +88,39 @@ pub trait Account: std::fmt::Debug {
 
     /// Get plot data for UI plotting
     fn get_plot_data(&self) -> Vec<PlotDataSet>;
+
+    /// True when the account's withdrawals are sized by the year's cash
+    /// shortfall.  These accounts are simulated after all the others so the
+    /// shortfall they share is known.
+    fn uses_shortfall_withdrawal(&self) -> bool {
+        false
+    }
+
+    /// The opening balance this account brings to the pool that shares the
+    /// year's shortfall, or `None` when it is not withdrawing that way in
+    /// `year` (wrong strategy, or outside its withdrawal window).
+    fn shortfall_pool_balance(&self, _year: u32) -> Option<f64> {
+        None
+    }
+
+    /// True when money taken out of the account is taxed as ordinary income
+    fn withdrawals_taxable(&self) -> bool {
+        false
+    }
+
+    /// Take up to `amount` out of the account at year-end settlement, on top
+    /// of whatever `simulate` withdrew.  Returns the amount actually taken.
+    fn withdraw_extra(&mut self, _year: u32, _amount: f64) -> f64 {
+        0_f64
+    }
+
+    /// Put `amount` into the account at year-end settlement (a cash sweep).
+    fn deposit(&mut self, _year: u32, _amount: f64) -> Result<(), Error> {
+        Err(Error::config(format!(
+            "account '{}' cannot receive deposits",
+            self.name()
+        )))
+    }
 }
 
 /// List of the types of accounts that are available
@@ -127,14 +160,20 @@ impl AccountType {
     /// Ordering constraints:
     /// - Expense must run before Hsa so the HSA withdrawal can cover the
     ///   year's outstanding healthcare expenses.
+    /// - Mortgage and Loan run before Retirement/Savings so their payments
+    ///   are part of the shortfall those accounts cover.
     /// - Income must run before Retirement/Savings so percent-of-income
     ///   contributions and employer matching see this year's income.
-    /// - Ssa runs last so the taxable-benefit calculation sees all other
-    ///   income for the year, including retirement/savings withdrawals
-    ///   (which dominate income during retirement).
+    /// - Ssa runs early so shortfall-driven withdrawals know what the
+    ///   benefits already cover.  How much of the benefit is taxable is
+    ///   settled once per year in the runner, after every account has run.
+    ///
+    /// Within Retirement and Savings, accounts whose withdrawals are sized by
+    /// the year's shortfall run after all the others (see `runner`).
     pub fn order() -> &'static [AccountType] {
         &[
             AccountType::Income,
+            AccountType::Ssa,
             AccountType::Expense,
             AccountType::Hsa,
             AccountType::Mortgage,
@@ -142,7 +181,6 @@ impl AccountType {
             AccountType::College,
             AccountType::Retirement,
             AccountType::Savings,
-            AccountType::Ssa,
         ]
     }
 }
@@ -219,6 +257,21 @@ impl Account for SimAccount {
     fn get_plot_data(&self) -> Vec<PlotDataSet> {
         delegate!(self, a => a.get_plot_data())
     }
+    fn uses_shortfall_withdrawal(&self) -> bool {
+        delegate!(self, a => a.uses_shortfall_withdrawal())
+    }
+    fn shortfall_pool_balance(&self, year: u32) -> Option<f64> {
+        delegate!(self, a => a.shortfall_pool_balance(year))
+    }
+    fn withdrawals_taxable(&self) -> bool {
+        delegate!(self, a => a.withdrawals_taxable())
+    }
+    fn withdraw_extra(&mut self, year: u32, amount: f64) -> f64 {
+        delegate!(self, a => a.withdraw_extra(year, amount))
+    }
+    fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
+        delegate!(self, a => a.deposit(year, amount))
+    }
 }
 
 /// Common result structure used in yearly account simulation
@@ -262,6 +315,43 @@ mod sample_plan_tests {
         let (plot_data, totals) = crate::run(load_sample()).unwrap();
         assert_eq!(plot_data.len(), 14);
         assert!(!totals.years().is_empty());
+    }
+
+    #[test]
+    fn sample_plan_projection_is_stable() {
+        // Golden values: a change here means the model's output moved.  Check
+        // the new numbers are intended before updating them.
+        let (_, totals) = crate::run(load_sample()).unwrap();
+        // (year, income, tax, cash, savings)
+        let golden = [
+            (2025, 183000.0, 37180.0, 20000.0, 236896.0),
+            (2049, 240593.0, 76308.0, 20000.0, 5456856.0),
+            (2050, 153113.0, 52193.0, 20000.0, 5733239.0),
+            (2075, 432816.0, 221511.0, 20000.0, 20425879.0),
+        ];
+        for (year, income, tax, cash, saving) in golden {
+            let close = |actual: f64, expected: f64| (actual - expected).abs() < 1.0;
+            assert!(
+                close(totals.income.get(year).unwrap(), income),
+                "income {year}"
+            );
+            assert!(
+                close(totals.tax_burden.get(year).unwrap(), tax),
+                "tax {year}"
+            );
+            assert!(close(totals.net.get(year).unwrap(), cash), "cash {year}");
+            assert!(
+                close(totals.saving.get(year).unwrap(), saving),
+                "saving {year}"
+            );
+        }
+        // work stops the year before retirement: the retirement year has no
+        // salary on top of Social Security and withdrawals
+        assert!(totals.earned_income.get(2049).unwrap() > 0.0);
+        assert_eq!(totals.earned_income.get(2050).unwrap(), 0.0);
+        assert!(totals.ssa_benefit.get(2050).unwrap() > 0.0);
+        // the plan never runs short of cash
+        assert!(totals.net.iter().all(|(_, cash)| cash > -1.0));
     }
 
     #[test]

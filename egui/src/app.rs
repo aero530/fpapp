@@ -15,6 +15,15 @@ pub enum Page {
     Account(String),
 }
 
+/// Something the user asked for that would discard unsaved edits, held until
+/// they confirm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PendingAction {
+    New,
+    Open,
+    Quit,
+}
+
 pub struct FpApp {
     pub data: Value,
     /// Where the plan lives, when the platform can say.  Always `None` in the
@@ -24,6 +33,14 @@ pub struct FpApp {
     pub file_name: Option<String>,
     pub selected: Page,
     pub dirty: bool,
+    /// The plan has edits that have not been saved to a file.
+    pub modified: bool,
+    /// The pending re-simulation was caused by loading a plan, not editing it.
+    loading: bool,
+    /// A discard-my-edits action awaiting confirmation; None when no dialog is open.
+    pub pending: Option<PendingAction>,
+    /// The user confirmed quitting with unsaved edits, so let the window close.
+    allow_close: bool,
     /// egui time at which `dirty` was last set; used to debounce analysis runs.
     dirty_since: Option<f64>,
     pub plot_data: HashMap<String, Vec<PlotDataSet>>,
@@ -55,6 +72,10 @@ impl FpApp {
             file_name: None,
             selected: Page::Dashboard,
             dirty: false,
+            modified: false,
+            loading: false,
+            pending: None,
+            allow_close: false,
             dirty_since: None,
             plot_data: HashMap::new(),
             yearly_totals: None,
@@ -65,6 +86,13 @@ impl FpApp {
             warning_buffer,
             file_io: FileIo::new(cc.egui_ctx.clone()),
         }
+    }
+
+    /// A plan was just loaded or created: the re-simulation it triggers is
+    /// not an edit, and there is nothing unsaved yet.
+    pub fn mark_loaded(&mut self) {
+        self.loading = true;
+        self.modified = false;
     }
 
     /// Name to offer in the next save dialog.
@@ -81,6 +109,7 @@ impl FpApp {
                 FileEvent::Opened { path, name, text } => {
                     match serde_json::from_str::<Value>(&text) {
                         Ok(data) => {
+                            self.mark_loaded();
                             self.data = data;
                             self.file_path = path;
                             self.file_name = Some(name);
@@ -98,6 +127,7 @@ impl FpApp {
                     if path.is_some() {
                         self.file_path = path;
                     }
+                    self.modified = false;
                     self.status = Some(format!("Saved {}", name));
                     self.file_name = Some(name);
                     self.error = None;
@@ -139,6 +169,10 @@ impl eframe::App for FpApp {
         // progress, rather than on every frame of a slider drag (each run
         // clones + reparses the whole data blob and re-simulates every year).
         if self.dirty {
+            // anything that needs re-simulating, other than a load, is an edit
+            if !self.loading {
+                self.modified = true;
+            }
             let now = ui.ctx().input(|i| i.time);
             let since = *self.dirty_since.get_or_insert(now);
             let dragging = ui.ctx().input(|i| i.pointer.any_down());
@@ -150,6 +184,7 @@ impl eframe::App for FpApp {
                     self.run_analysis();
                 }
                 self.dirty = false;
+                self.loading = false;
                 self.dirty_since = None;
             } else {
                 // make sure a frame arrives to fire the debounced run even if
@@ -159,6 +194,63 @@ impl eframe::App for FpApp {
             }
         } else {
             self.dirty_since = None;
+        }
+
+        // Closing the window with unsaved edits asks first (desktop only: a
+        // browser tab gives the page no chance to ask)
+        if ui.ctx().input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(PendingAction::Quit);
+        }
+
+        if let Some(action) = self.pending {
+            let mut discard = false;
+            let mut cancel = false;
+            egui::Window::new("Unsaved Changes")
+                .collapsible(false)
+                .resizable(false)
+                .movable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(300.0);
+                    ui.label("This plan has changes that have not been saved.");
+                    ui.label(match action {
+                        PendingAction::New => "Starting a new plan will discard them.",
+                        PendingAction::Open => "Opening another plan will discard them.",
+                        PendingAction::Quit => "Closing the app will discard them.",
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(
+                                egui::RichText::new("Discard Changes")
+                                    .color(egui::Color32::from_rgb(200, 60, 60)),
+                            )
+                            .clicked()
+                        {
+                            discard = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if cancel {
+                self.pending = None;
+            } else if discard {
+                self.pending = None;
+                match action {
+                    PendingAction::New => crate::nav::new_file(self),
+                    // the plan is only replaced once a file is actually picked
+                    PendingAction::Open => crate::nav::open_file(self),
+                    PendingAction::Quit => {
+                        self.allow_close = true;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
         }
 
         // If the user navigated away from the account pending deletion, cancel the dialog
@@ -210,6 +302,14 @@ impl eframe::App for FpApp {
                         if acct["incomeLink"].as_str() == Some(pending_uuid.as_str()) {
                             acct["incomeLink"] = Value::Null;
                         }
+                    }
+                    // the cash rules may name the deleted account too
+                    let cash = &mut self.data["settings"]["cash"];
+                    if cash["sweepTo"].as_str() == Some(pending_uuid.as_str()) {
+                        cash["sweepTo"] = Value::Null;
+                    }
+                    if let Some(order) = cash["shortfallOrder"].as_array_mut() {
+                        order.retain(|id| id.as_str() != Some(pending_uuid.as_str()));
                     }
                     self.confirm_delete = None;
                     self.selected = Page::Dashboard;
@@ -309,6 +409,46 @@ mod tests {
         assert_eq!(app.selected, Page::Dashboard);
         // the name is what the next save dialog offers
         assert_eq!(app.suggested_file_name(), "sample_plan.json");
+    }
+
+    #[test]
+    fn edits_are_tracked_and_guarded_until_saved() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+        // loading a plan is not an edit
+        assert!(!harness.state().modified);
+
+        // an edit marks the plan as modified ...
+        harness.state_mut().data["settings"]["ageRetire"] = serde_json::json!(60);
+        harness.state_mut().dirty = true;
+        harness.run();
+        assert!(harness.state().modified);
+
+        // ... so "New" asks before discarding it
+        crate::nav::request_new(harness.state_mut());
+        assert_eq!(harness.state().pending, Some(PendingAction::New));
+        assert_eq!(harness.state().data["settings"]["ageRetire"], 60);
+
+        // and a save clears the flag, after which "New" goes straight through
+        harness.state_mut().pending = None;
+        harness.state().file_io.inject(FileEvent::Saved {
+            path: None,
+            name: String::from("sample_plan.json"),
+        });
+        harness.run();
+        assert!(!harness.state().modified);
+        crate::nav::request_new(harness.state_mut());
+        assert_eq!(harness.state().pending, None);
+        assert!(
+            harness.state().data["accounts"]
+                .as_object()
+                .is_some_and(|accounts| accounts.is_empty())
+        );
     }
 
     #[test]

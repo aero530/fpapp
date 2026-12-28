@@ -22,6 +22,11 @@ pub fn string_field(
 }
 
 /// Render label (col 0) + DragValue (col 1) for an f64 JSON field.
+///
+/// Every field this is used for (dollar amounts, counts, ratios) is rejected
+/// by the engine when negative, which blanks the whole dashboard — so edits
+/// are clamped at zero here.  A legacy negative value is left alone until
+/// edited, so the engine's own message still explains it.
 pub fn f64_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -32,7 +37,14 @@ pub fn f64_field(
 ) -> bool {
     ui.label(label).on_hover_text(tooltip);
     let mut n = value[field].as_f64().unwrap_or(0.0);
-    let changed = ui.add(egui::DragValue::new(&mut n).speed(speed)).changed();
+    let changed = ui
+        .add(
+            egui::DragValue::new(&mut n)
+                .speed(speed)
+                .range(0.0..=f64::MAX)
+                .clamp_existing_to_range(false),
+        )
+        .changed();
     if changed {
         value[field] = json!(n);
     }
@@ -324,6 +336,10 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
 
     let mut to_remove: Option<usize> = None;
     let mut add_row = false;
+    // Years as they stood before this frame's edits, to refuse an edit that
+    // would collide with another row (the table is keyed by year, so the
+    // collision would silently drop one of the two rows)
+    let years_before: Vec<String> = rows.iter().map(|(year, _)| year.clone()).collect();
 
     ui.push_id(field, |ui| {
         const YEAR_W: f32 = 80.0;
@@ -354,8 +370,15 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
                         )
                         .changed()
                     {
-                        *year = year_n.to_string();
-                        changed = true;
+                        let wanted = year_n.to_string();
+                        let taken = years_before
+                            .iter()
+                            .enumerate()
+                            .any(|(j, other)| j != i && *other == wanted);
+                        if !taken {
+                            *year = wanted;
+                            changed = true;
+                        }
                     }
                     if ui
                         .add_sized([AMOUNT_W, row_h], egui::DragValue::new(amount).speed(100.0))
@@ -385,7 +408,7 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
             .last()
             .and_then(|(y, _)| y.parse::<u32>().ok())
             .map(|y| y + 1)
-            .unwrap_or(2024)
+            .unwrap_or_else(crate::platform::current_year)
             .to_string();
         rows.push((next_year, 0.0));
     }

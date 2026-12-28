@@ -57,7 +57,7 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             "Interest Rate (%):",
             uuid,
             &mut a["rate"],
-            "Interest rate on borrowed money (APR)",
+            "Interest rate on borrowed money (APR). Payments are applied monthly.",
         );
         ui.end_row();
         c |= widgets::notes_field(ui, a);

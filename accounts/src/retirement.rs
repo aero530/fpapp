@@ -119,6 +119,33 @@ impl Account for Retirement {
             None => self.analysis.get_plot_data(),
         }
     }
+    fn uses_shortfall_withdrawal(&self) -> bool {
+        self.withdrawal_type == WithdrawalOptions::ColFracOfSavings
+    }
+    fn shortfall_pool_balance(&self, year: u32) -> Option<f64> {
+        if !self.uses_shortfall_withdrawal() || !self.dates.year_out?.contains(year) {
+            return None;
+        }
+        Some(
+            self.analysis
+                .value
+                .get(year)
+                .or_else(|| self.analysis.value.most_recent_value_before(year))
+                .unwrap_or_default(),
+        )
+    }
+    fn withdrawals_taxable(&self) -> bool {
+        self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed
+    }
+    fn withdraw_extra(&mut self, year: u32, amount: f64) -> f64 {
+        let balance = self.analysis.value.get(year).unwrap_or_default();
+        let taken = amount.min(balance).max(0_f64);
+        if taken > 0_f64 {
+            self.analysis.withdrawals.update(year, taken);
+            self.analysis.value.update(year, -taken);
+        }
+        taken
+    }
     fn simulate(
         &mut self,
         year: u32,
@@ -139,19 +166,21 @@ impl Account for Retirement {
             return Err(Error::internal("retirement account value is negative"));
         }
 
+        let opening_balance = self.analysis.value.get(year).unwrap();
+
         // Calculate earnings
         result.earning =
             self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
 
         // Add earnings to earnings and value tables
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                linked_value.unwrap_or_else(|| totals.get_income(year)),
+                linked_value.unwrap_or_else(|| totals.get_earned_income(year)),
                 year,
                 settings,
             );
@@ -192,10 +221,10 @@ impl Account for Retirement {
         // Add contribution to contribution and value tables
         self.analysis
             .contributions
-            .update(year, result.contribution);
+            .insert(year, result.contribution);
         self.analysis
             .employer_contributions
-            .update(year, result.employer_contribution);
+            .insert(year, result.employer_contribution);
         self.analysis
             .value
             .update(year, result.contribution + result.employer_contribution);
@@ -210,11 +239,12 @@ impl Account for Retirement {
                 &self.analysis.value,
                 totals,
                 self.tax_status,
+                opening_balance,
             );
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         // Contributions always count as an expense (they are subtracted from
@@ -225,6 +255,8 @@ impl Account for Retirement {
             TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed => (0_f64, 0_f64),
             // Paid with taxed income, earnings are taxed in the year earned as capital gains
             TaxStatus::ContributeTaxedEarningsTaxed => (0_f64, result.earning),
+            // Paid with taxed income, earnings are taxed in the year earned as ordinary income
+            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning, 0_f64),
             // Paid with pretax income (a deduction) and taxed in year of use as income (401k/IRA)
             TaxStatus::ContributePretaxTaxedWhenUsed => {
                 (result.withdrawal - result.contribution, 0_f64)
@@ -240,6 +272,7 @@ impl Account for Retirement {
             income_taxable,
             capital_gains,
             income: result.withdrawal,
+            ..Default::default()
         })
     }
 }

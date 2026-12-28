@@ -107,6 +107,41 @@ impl Account for Savings {
     fn get_plot_data(&self) -> Vec<PlotDataSet> {
         self.analysis.get_plot_data()
     }
+    fn uses_shortfall_withdrawal(&self) -> bool {
+        self.withdrawal_type == WithdrawalOptions::ColFracOfSavings
+    }
+    fn shortfall_pool_balance(&self, year: u32) -> Option<f64> {
+        if !self.uses_shortfall_withdrawal() || !self.dates.year_out?.contains(year) {
+            return None;
+        }
+        Some(
+            self.analysis
+                .value
+                .get(year)
+                .or_else(|| self.analysis.value.most_recent_value_before(year))
+                .unwrap_or_default(),
+        )
+    }
+    fn withdrawals_taxable(&self) -> bool {
+        self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed
+    }
+    fn withdraw_extra(&mut self, year: u32, amount: f64) -> f64 {
+        let balance = self.analysis.value.get(year).unwrap_or_default();
+        let taken = amount.min(balance).max(0_f64);
+        if taken > 0_f64 {
+            self.analysis.withdrawals.update(year, taken);
+            self.analysis.value.update(year, -taken);
+        }
+        taken
+    }
+    fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
+        if self.analysis.value.get(year).is_none() {
+            self.analysis.add_year(year, true)?;
+        }
+        self.analysis.contributions.update(year, amount);
+        self.analysis.value.update(year, amount);
+        Ok(())
+    }
     fn simulate(
         &mut self,
         year: u32,
@@ -127,19 +162,21 @@ impl Account for Savings {
             return Err(Error::internal("savings account value is negative"));
         }
 
+        let opening_balance = self.analysis.value.get(year).unwrap();
+
         // Calculate earnings
         result.earning =
             self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
 
         // Add earnings to earnings table & increase account value by earnings
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                totals.get_income(year),
+                totals.get_earned_income(year),
                 year,
                 settings,
             );
@@ -148,7 +185,7 @@ impl Account for Savings {
         // Add contribution to contribution table & increase account value by contribution
         self.analysis
             .contributions
-            .update(year, result.contribution);
+            .insert(year, result.contribution);
         self.analysis.value.update(year, result.contribution);
 
         // Calculate withdrawal
@@ -161,16 +198,18 @@ impl Account for Savings {
                 &self.analysis.value,
                 totals,
                 self.tax_status,
+                opening_balance,
             );
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         let (income_taxable, capital_gains) = match self.tax_status {
             TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed => (0_f64, 0_f64),
             TaxStatus::ContributeTaxedEarningsTaxed => (0_f64, result.earning),
+            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning, 0_f64),
             TaxStatus::ContributePretaxTaxedWhenUsed => {
                 (result.withdrawal - result.contribution, 0_f64)
             }
@@ -183,6 +222,7 @@ impl Account for Savings {
             income_taxable,
             capital_gains,
             income: result.withdrawal,
+            ..Default::default()
         })
     }
 }
@@ -193,9 +233,8 @@ mod tests {
     use crate::inputs::test_fixtures::test_settings_values;
     use float_cmp::assert_approx_eq;
 
-    #[test]
-    fn savings_accumulates_earnings_and_contributions() {
-        let mut account = Savings {
+    fn test_account() -> Savings {
+        Savings {
             name: "Savings".into(),
             table: Table([(2000, 1000.0)].into_iter().collect()),
             contributions: None,
@@ -214,7 +253,12 @@ mod tests {
             notes: None,
             analysis: SavingsTables::default(),
             dates: Dates::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn savings_accumulates_earnings_and_contributions() {
+        let mut account = test_account();
         let settings = test_settings_values();
         account.init(None, &settings).unwrap();
         let mut totals = YearlyTotals::new();
@@ -230,5 +274,43 @@ mod tests {
         account.simulate(2001, &totals, &settings, None).unwrap();
         // 1200 + 120 earnings + 100 contribution
         assert_approx_eq!(f64, account.get_value(2001).unwrap(), 1420.0);
+
+        // settlement moves: a sweep adds to the balance, a shortfall
+        // withdrawal takes at most what is there
+        account.deposit(2001, 80.0).unwrap();
+        assert_approx_eq!(f64, account.get_value(2001).unwrap(), 1500.0);
+        assert_approx_eq!(f64, account.withdraw_extra(2001, 2000.0), 1500.0);
+        assert_approx_eq!(f64, account.get_value(2001).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn recorded_flows_are_replaced_not_added_to() {
+        // A historical contribution recorded for a simulated year is replaced
+        // by the computed amount rather than summed with it.
+        let mut account = test_account();
+        account.contributions = Some(Table([(2000, 42.0)].into_iter().collect()));
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2000, false).unwrap();
+        account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(
+            f64,
+            account.analysis.contributions.get(2000).unwrap(),
+            100.0
+        );
+    }
+
+    #[test]
+    fn interest_can_be_taxed_as_ordinary_income() {
+        let mut account = test_account();
+        account.tax_status = TaxStatus::ContributeTaxedEarningsTaxedAsIncome;
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2000, false).unwrap();
+        let impact = account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.income_taxable, 100.0);
+        assert_approx_eq!(f64, impact.capital_gains, 0.0);
     }
 }

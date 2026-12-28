@@ -10,8 +10,12 @@ use super::*;
 pub struct Ssa {
     /// String describing this account
     name: String,
-    /// Base income from social security
+    /// Annual benefit in today's (year_start) dollars
     base: f64,
+    /// Yearly cost-of-living adjustment as a percent.  Benefits are indexed
+    /// to inflation by law, so this defaults to the base inflation rate.
+    #[serde(default = "default_cola")]
+    cola: PercentInput,
     /// Calendar year when SSA benefits start
     start_in: YearInput,
     /// Calendar year when SSA benefits end
@@ -25,6 +29,19 @@ pub struct Ssa {
     /// Calculated date values as a year based on input values
     #[serde(skip)]
     dates: Dates,
+}
+
+fn default_cola() -> PercentInput {
+    PercentInput::Calculate(crate::inputs::PercentSuggestions::InflationBase)
+}
+
+impl Ssa {
+    /// The benefit paid in `year`: the base amount in year_start dollars,
+    /// raised by the cost-of-living adjustment for every year since.
+    fn benefit(&self, year: u32, settings: &Settings) -> f64 {
+        let years = year.saturating_sub(settings.year_start()) as f64;
+        self.base * f64::powf(1_f64 + self.cola.value(settings) / 100_f64, years)
+    }
 }
 
 impl Account for Ssa {
@@ -42,6 +59,7 @@ impl Account for Ssa {
             return Err(Error::config("linked account dates provided but not used"));
         }
         require_non_negative(self.base, "base benefit")?;
+        require_rate_above_neg_100(self.cola.value(settings), "cost-of-living adjustment")?;
         self.analysis = SingleTable::default();
         self.dates = Dates {
             year_in: self.get_range_in(settings, linked_dates),
@@ -75,7 +93,7 @@ impl Account for Ssa {
     fn simulate(
         &mut self,
         year: u32,
-        totals: &YearlyTotals,
+        _totals: &YearlyTotals,
         settings: &Settings,
         _linked_value: Option<f64>,
     ) -> Result<YearlyImpact, Error> {
@@ -88,49 +106,19 @@ impl Account for Ssa {
 
         // Calculate earnings
         if year_in.contains(year) {
-            result.earning = self.base;
+            result.earning = self.benefit(year, settings);
         }
 
         // Add earnings to value tables
         self.analysis.value.update(year, result.earning);
 
-        // Determine how much of the SSA benefit is taxable based on combined
-        // income.  Ssa accounts are simulated last within a year, so income
-        // already includes wages plus retirement/savings withdrawals for this
-        // year (another Ssa account simulated earlier contributes its full
-        // benefit rather than half — an accepted approximation).
-        //
-        // This follows the IRS worksheet structure using the configured
-        // breakpoints and percentage tiers (federal defaults: breakpoints
-        // 25k/34k single, percentages 50%/85%):
-        //   combined <= low:          nothing is taxable
-        //   low < combined <= high:   pct_low of the excess over low,
-        //                             capped at pct_low of the benefit
-        //   combined > high:          pct_high of the excess over high plus the
-        //                             middle-tier amount, capped at pct_high
-        //                             of the benefit
-        //
-        // Breakpoint and percentage ordering (low <= high) is enforced by
-        // Settings::validate at the start of the run.
-        let benefit = result.earning;
-        let combined_income = totals.get_income(year) + benefit / 2.0;
-        let low = settings.ssa.breakpoints.low;
-        let high = settings.ssa.breakpoints.high;
-        let pct_low = settings.ssa.taxable_income_percentage.low / 100_f64;
-        let pct_high = settings.ssa.taxable_income_percentage.high / 100_f64;
-
-        let taxable_benefit = if combined_income <= low {
-            0_f64
-        } else if combined_income <= high {
-            (pct_low * (combined_income - low)).min(pct_low * benefit)
-        } else {
-            (pct_high * (combined_income - high) + (pct_low * (high - low)).min(pct_low * benefit))
-                .min(pct_high * benefit)
-        };
-
+        // The benefit arrives as income.  How much of it is taxable depends
+        // on the household's whole year — every other SSA account and all
+        // other taxable income — so that is settled once per year by the
+        // runner (YearlyTotals::settle_ssa_tax), not here.
         Ok(YearlyImpact {
-            income_taxable: taxable_benefit,
             income: result.earning,
+            ssa_benefit: result.earning,
             ..Default::default()
         })
     }
@@ -146,6 +134,7 @@ mod tests {
         Ssa {
             name: "SSA".into(),
             base: 10000.0,
+            cola: default_cola(),
             start_in: YearInput::ConstantInt(2000),
             end_in: YearInput::ConstantInt(2080),
             notes: None,
@@ -154,58 +143,54 @@ mod tests {
         }
     }
 
-    fn totals_with_income(year: u32, income: f64) -> YearlyTotals {
-        let mut totals = YearlyTotals::new();
-        totals.add_year(year, false).unwrap();
-        totals.update(
-            year,
-            YearlyImpact {
-                income,
-                ..Default::default()
-            },
-        );
-        totals
-    }
-
     #[test]
-    fn ssa_untaxed_below_low_breakpoint() {
-        // combined = 20000 + 5000 = 25000 <= 30000
+    fn benefit_is_income_and_left_untaxed_for_settlement() {
         let mut account = test_account();
         let settings = test_settings_values();
         account.init(None, &settings).unwrap();
         let impact = account
-            .simulate(2010, &totals_with_income(2010, 20000.0), &settings, None)
+            .simulate(2000, &YearlyTotals::new(), &settings, None)
             .unwrap();
+        assert_approx_eq!(f64, impact.income, 10000.0);
+        assert_approx_eq!(f64, impact.ssa_benefit, 10000.0);
         assert_approx_eq!(f64, impact.income_taxable, 0.0);
+    }
+
+    #[test]
+    fn benefit_keeps_pace_with_inflation() {
+        // The base is in year_start (2000) dollars and the test inflation
+        // rate is 5%: ten years on the benefit is 10000 * 1.05^10.
+        let mut account = test_account();
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let impact = account
+            .simulate(2010, &YearlyTotals::new(), &settings, None)
+            .unwrap();
+        assert_approx_eq!(f64, impact.income, 16288.946, epsilon = 0.001);
+    }
+
+    #[test]
+    fn explicit_cola_overrides_inflation() {
+        let mut account = test_account();
+        account.cola = PercentInput::ConstantFloat(0.0);
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let impact = account
+            .simulate(2010, &YearlyTotals::new(), &settings, None)
+            .unwrap();
         assert_approx_eq!(f64, impact.income, 10000.0);
     }
 
     #[test]
-    fn ssa_middle_tier_uses_low_percentage() {
-        // Regression test for A6: the low tier percentage must be used.
-        // combined = 27000 + 5000 = 32000; excess over low = 2000
-        // taxable = min(50% * 2000, 50% * 10000) = 1000
+    fn no_benefit_outside_the_claiming_window() {
         let mut account = test_account();
+        account.start_in = YearInput::ConstantInt(2030);
         let settings = test_settings_values();
         account.init(None, &settings).unwrap();
         let impact = account
-            .simulate(2010, &totals_with_income(2010, 27000.0), &settings, None)
+            .simulate(2010, &YearlyTotals::new(), &settings, None)
             .unwrap();
-        assert_approx_eq!(f64, impact.income_taxable, 1000.0);
-    }
-
-    #[test]
-    fn ssa_top_tier_capped_at_high_percentage_of_benefit() {
-        // combined = 50000 + 5000 = 55000 > 40000
-        // taxable = min(80% * 15000 + min(50% * 10000, 50% * 10000), 80% * 10000)
-        //         = min(12000 + 5000, 8000) = 8000
-        let mut account = test_account();
-        let settings = test_settings_values();
-        account.init(None, &settings).unwrap();
-        let impact = account
-            .simulate(2010, &totals_with_income(2010, 50000.0), &settings, None)
-            .unwrap();
-        assert_approx_eq!(f64, impact.income_taxable, 8000.0);
+        assert_approx_eq!(f64, impact.income, 0.0);
     }
 
     #[test]

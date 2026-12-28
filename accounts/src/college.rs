@@ -144,19 +144,21 @@ impl Account for College {
             return Err(Error::internal("college fund account value is negative"));
         }
 
+        let opening_balance = self.analysis.value.get(year).unwrap();
+
         // Calculate earnings
         result.earning =
             self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
 
         // Add earnings to earnings and value tables
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                totals.get_income(year),
+                totals.get_earned_income(year),
                 year,
                 settings,
             );
@@ -165,7 +167,7 @@ impl Account for College {
         // Add contribution to contribution and value tables
         self.analysis
             .contributions
-            .update(year, result.contribution);
+            .insert(year, result.contribution);
         self.analysis.value.update(year, result.contribution);
 
         // Calculate withdrawal
@@ -178,11 +180,12 @@ impl Account for College {
                 &self.analysis.value,
                 totals,
                 self.tax_status,
+                opening_balance,
             );
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         // Contribute taxed income: paid with taxed income, earnings are not

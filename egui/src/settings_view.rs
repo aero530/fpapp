@@ -12,6 +12,31 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
         return;
     }
 
+    // Accounts the cash rules can point at, gathered before the settings
+    // object is borrowed for editing: savings first, then retirement, by name
+    // (the engine's default order for covering a shortfall)
+    let accounts_of = |type_key: &str| -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = app.data["accounts"]
+            .as_object()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, v)| v["type"].as_str() == Some(type_key))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v["name"].as_str().unwrap_or("Unnamed").to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        list
+    };
+    let savings_accounts = accounts_of("savings");
+    let mut drawable_accounts = savings_accounts.clone();
+    drawable_accounts.extend(accounts_of("retirement"));
+
     // Edit the settings object in place (no per-frame clone); `changed` is
     // tracked by the widgets themselves.
     let settings = &mut app.data["settings"];
@@ -124,6 +149,11 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
             ui.end_row();
         });
 
+    ui.add_space(12.0);
+    ui.separator();
+    ui.strong("Cash");
+    changed |= cash_rules(ui, settings, &savings_accounts, &drawable_accounts);
+
     if changed {
         app.dirty = true;
     }
@@ -142,4 +172,145 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
         ui.separator();
         ui.label(format!("End year: {}", year_born.saturating_add(age_die)));
     });
+}
+
+/// The rules that reconcile the cash balance with savings each year.
+fn cash_rules(
+    ui: &mut egui::Ui,
+    settings: &mut serde_json::Value,
+    savings_accounts: &[(String, String)],
+    drawable_accounts: &[(String, String)],
+) -> bool {
+    let mut changed = false;
+    // plans written before these rules existed have no "cash" object yet
+    if !settings["cash"].is_object() {
+        settings["cash"] = json!({
+            "buffer": 0.0, "sweepTo": null, "coverShortfalls": false, "shortfallOrder": []
+        });
+    }
+    let cash = &mut settings["cash"];
+
+    egui::Grid::new("cash_grid")
+        .num_columns(2)
+        .spacing([12.0, 5.0])
+        .min_col_width(200.0)
+        .show(ui, |ui| {
+            changed |= widgets::f64_field(
+                ui,
+                "Cash Buffer ($):",
+                cash,
+                "buffer",
+                500.0,
+                "Cash to keep on hand. Only cash above this is swept into savings, and shortfall withdrawals leave it untouched.",
+            );
+            ui.end_row();
+
+            ui.label("Sweep Surplus Cash Into:").on_hover_text(
+                "Each year, cash above the buffer is moved into this savings account so it earns a return instead of sitting idle",
+            );
+            let current = cash["sweepTo"].as_str().unwrap_or("").to_string();
+            let label = savings_accounts
+                .iter()
+                .find(|(uuid, _)| *uuid == current)
+                .map(|(_, name)| name.as_str())
+                .unwrap_or(if current.is_empty() { "None (leave in cash)" } else { "Unknown" });
+            egui::ComboBox::new("cash_sweep_to", "")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current.is_empty(), "None (leave in cash)")
+                        .clicked()
+                    {
+                        cash["sweepTo"] = serde_json::Value::Null;
+                        changed = true;
+                    }
+                    for (uuid, name) in savings_accounts {
+                        if ui.selectable_label(current == *uuid, name).clicked() {
+                            cash["sweepTo"] = json!(uuid);
+                            changed = true;
+                        }
+                    }
+                });
+            ui.end_row();
+
+            ui.label("");
+            let mut cover = cash["coverShortfalls"].as_bool().unwrap_or(false);
+            if ui
+                .checkbox(&mut cover, "Cover cash shortfalls from savings")
+                .on_hover_text(
+                    "When a year's spending is more than its income, withdraw the difference from savings instead of letting cash go negative",
+                )
+                .changed()
+            {
+                cash["coverShortfalls"] = json!(cover);
+                changed = true;
+            }
+            ui.end_row();
+        });
+
+    if cash["coverShortfalls"].as_bool().unwrap_or(false) && !drawable_accounts.is_empty() {
+        // The configured order, or the default when none is set.  Accounts
+        // missing from a configured order are never drawn on.
+        let configured: Vec<String> = cash["shortfallOrder"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str())
+                    .filter(|id| drawable_accounts.iter().any(|(uuid, _)| uuid == id))
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_default = configured.is_empty();
+        let mut order: Vec<String> = if is_default {
+            drawable_accounts
+                .iter()
+                .map(|(uuid, _)| uuid.clone())
+                .collect()
+        } else {
+            configured
+        };
+
+        ui.add_space(4.0);
+        ui.label(if is_default {
+            "Shortfalls are covered in this order (default: savings, then retirement):"
+        } else {
+            "Shortfalls are covered in this order:"
+        });
+        let mut reordered = false;
+        let count = order.len();
+        for i in 0..count {
+            let name = drawable_accounts
+                .iter()
+                .find(|(uuid, _)| *uuid == order[i])
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("▲").small())
+                    .clicked()
+                {
+                    order.swap(i, i - 1);
+                    reordered = true;
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("▼").small())
+                    .clicked()
+                {
+                    order.swap(i, i + 1);
+                    reordered = true;
+                }
+                ui.label(format!("{}. {}", i + 1, name));
+            });
+        }
+        if reordered {
+            cash["shortfallOrder"] = json!(order);
+            changed = true;
+        }
+        if !is_default && ui.small_button("Use default order").clicked() {
+            cash["shortfallOrder"] = json!([]);
+            changed = true;
+        }
+    }
+    changed
 }

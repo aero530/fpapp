@@ -59,6 +59,7 @@ pub mod test_fixtures {
                     high: 80_f64,
                 },
             },
+            cash: Default::default(),
         }
     }
 }

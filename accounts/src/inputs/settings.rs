@@ -23,6 +23,56 @@ pub struct SsaSettings {
     pub taxable_income_percentage: Span<f64>,
 }
 
+impl SsaSettings {
+    /// The portion of a year's Social Security benefits that is taxable.
+    ///
+    /// `other_income` is the household's other taxable income for the year
+    /// (wages, traditional withdrawals, realised gains, less pre-tax
+    /// deductions) and `benefits` is the total of ALL benefits received by the
+    /// household.  This follows IRS Publication 915, Worksheet 1, using the
+    /// configured breakpoints and tiers (federal defaults 50% / 85%):
+    ///   provisional <= low:          nothing is taxable
+    ///   low < provisional <= high:   pct_low of the excess over low,
+    ///                                capped at pct_low of the benefits
+    ///   provisional > high:          pct_high of the excess over high plus the
+    ///                                middle-tier amount, capped at pct_high
+    ///                                of the benefits
+    pub fn taxable_benefit(&self, other_income: f64, benefits: f64) -> f64 {
+        if benefits <= 0_f64 {
+            return 0_f64;
+        }
+        let provisional = other_income.max(0_f64) + benefits / 2.0;
+        let low = self.breakpoints.low;
+        let high = self.breakpoints.high;
+        let pct_low = self.taxable_income_percentage.low / 100_f64;
+        let pct_high = self.taxable_income_percentage.high / 100_f64;
+        if provisional <= low {
+            0_f64
+        } else if provisional <= high {
+            (pct_low * (provisional - low)).min(pct_low * benefits)
+        } else {
+            (pct_high * (provisional - high) + (pct_low * (high - low)).min(pct_low * benefits))
+                .min(pct_high * benefits)
+        }
+    }
+}
+
+/// How the cash balance is reconciled with savings at the end of each year
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CashSettings {
+    /// Cash to keep on hand.  Only cash above this amount is swept, and
+    /// shortfall-driven withdrawals leave this much untouched.
+    pub buffer: f64,
+    /// Savings account (uuid) that receives cash above the buffer each year
+    pub sweep_to: Option<String>,
+    /// When cash would go negative, withdraw the difference from savings
+    pub cover_shortfalls: bool,
+    /// Accounts (uuids) to draw from, in order, when covering a shortfall.
+    /// Empty means savings accounts first, then retirement accounts, by name.
+    pub shortfall_order: Vec<String>,
+}
+
 /// Analysis user settings
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +95,9 @@ pub struct Settings {
     pub retirement_cost_of_living: f64,
     /// Social Security settings
     pub ssa: SsaSettings,
+    /// Cash sweep / shortfall rules
+    #[serde(default)]
+    pub cash: CashSettings,
 }
 
 impl Settings {
@@ -62,6 +115,54 @@ impl Settings {
     }
     pub fn is_retired(&self, year: u32) -> bool {
         year >= self.year_retire()
+    }
+    /// Income tax plus capital-gains tax due on a year's taxable totals.
+    /// Negative totals are floored at zero: deductions can offset other
+    /// income but never produce a refund.
+    pub fn income_tax(&self, _year: u32, ordinary: f64, capital_gains: f64) -> f64 {
+        ordinary.max(0_f64) * (self.tax_income / 100_f64)
+            + capital_gains.max(0_f64) * (self.tax_capital_gains / 100_f64)
+    }
+    /// Total tax for a year given ordinary taxable income *before* Social
+    /// Security, realised gains, and the household's benefits (whose taxable
+    /// portion depends on the other two).
+    pub fn tax_with_ssa(&self, year: u32, ordinary: f64, capital_gains: f64, benefits: f64) -> f64 {
+        let ssa_taxable = self
+            .ssa
+            .taxable_benefit(ordinary + capital_gains.max(0_f64), benefits);
+        self.income_tax(year, ordinary + ssa_taxable, capital_gains)
+    }
+    /// The gross taxable withdrawal needed to leave `need` after the extra
+    /// tax it causes — both the tax on the withdrawal itself and the tax on
+    /// any Social Security it pushes into the taxable tiers.  `ordinary` is
+    /// the taxable income accumulated so far, before Social Security.
+    pub fn gross_up(
+        &self,
+        year: u32,
+        ordinary: f64,
+        capital_gains: f64,
+        benefits: f64,
+        need: f64,
+    ) -> f64 {
+        if need <= 0_f64 {
+            return 0_f64;
+        }
+        let base_tax = self.tax_with_ssa(year, ordinary, capital_gains, benefits);
+        // Fixed-point iteration: gross = need + extra tax caused by gross.
+        // Converges geometrically at the marginal rate; a marginal rate at or
+        // near 100% cannot be grossed up, so the result is bounded.
+        let mut gross = need;
+        for _ in 0..200 {
+            let extra =
+                self.tax_with_ssa(year, ordinary + gross, capital_gains, benefits) - base_tax;
+            let next = (need + extra).min(need * 50_f64);
+            let done = (next - gross).abs() < 0.001;
+            gross = next;
+            if done {
+                break;
+            }
+        }
+        gross
     }
     /// Reject configurations that would silently produce an empty or corrupt
     /// simulation.  Called once at the start of a run.
@@ -114,6 +215,12 @@ impl Settings {
                 self.inflation_base
             )));
         }
+        if self.cash.buffer < 0.0 {
+            return Err(Error::config(format!(
+                "cash buffer must not be negative (got {})",
+                self.cash.buffer
+            )));
+        }
         if self.retirement_cost_of_living < 0.0 {
             return Err(Error::config(format!(
                 "retirement_cost_of_living must not be negative (got {})",
@@ -161,6 +268,42 @@ mod tests {
         let mut settings = test_settings_values();
         settings.ssa.taxable_income_percentage.low = 95.0;
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn taxable_benefit_matches_irs_worksheet() {
+        // Publication 915 worksheet with the test breakpoints 30k/40k and
+        // tiers 50%/80%
+        let ssa = test_settings_values().ssa;
+        // provisional = 20000 + 5000 = 25000 <= 30000
+        assert_eq!(ssa.taxable_benefit(20000.0, 10000.0), 0.0);
+        // provisional = 32000; 50% of the 2000 excess
+        assert_eq!(ssa.taxable_benefit(27000.0, 10000.0), 1000.0);
+        // provisional = 55000; min(80% * 15000 + 5000, 80% * 10000)
+        assert_eq!(ssa.taxable_benefit(50000.0, 10000.0), 8000.0);
+        // provisional = 42000; 80% * 2000 + min(5000, 5000) = 6600
+        assert_eq!(ssa.taxable_benefit(37000.0, 10000.0), 6600.0);
+        // negative other income (deductions) is floored, no benefit means no tax
+        assert_eq!(ssa.taxable_benefit(-5000.0, 10000.0), 0.0);
+        assert_eq!(ssa.taxable_benefit(90000.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn gross_up_covers_the_tax_it_causes() {
+        // flat 20%: 800 after tax needs 1000 gross
+        let settings = test_settings_values();
+        let gross = settings.gross_up(2010, 50000.0, 0.0, 0.0, 800.0);
+        assert!((gross - 1000.0).abs() < 0.05, "{gross}");
+        assert_eq!(settings.gross_up(2010, 0.0, 0.0, 0.0, 0.0), 0.0);
+
+        // With a 30k benefit the withdrawal also drags benefits into the
+        // taxable tiers (breakpoints 30k/40k, tiers 50%/80%), so more is
+        // needed: the result must leave exactly `need` after all extra tax.
+        let gross = settings.gross_up(2010, 0.0, 0.0, 30000.0, 30000.0);
+        let extra_tax = settings.tax_with_ssa(2010, gross, 0.0, 30000.0)
+            - settings.tax_with_ssa(2010, 0.0, 0.0, 30000.0);
+        assert!((gross - extra_tax - 30000.0).abs() < 0.05, "{gross}");
+        assert!(gross > 37500.0, "{gross}");
     }
 
     #[test]

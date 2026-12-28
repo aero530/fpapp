@@ -25,12 +25,12 @@ pub(super) const WITHDRAWAL_OPTIONS: &[(&str, &str)] = &[
     ("fixed", "Fixed Amount"),
     ("fixed_with_inflation", "Fixed + Inflation"),
     ("end_at_zero", "Draw Down to Zero"),
-    ("col_frac_of_savings", "Fraction of Savings"),
+    ("col_frac_of_savings", "Cover Shortfall"),
     ("other", "Other"),
 ];
 
 /// College balances are excluded from the savings pool, so the
-/// fraction-of-savings strategy is not meaningful for them and is not offered.
+/// cover-shortfall strategy is not meaningful for them and is not offered.
 pub(super) const COLLEGE_WITHDRAWAL_OPTIONS: &[(&str, &str)] = &[
     ("fixed", "Fixed Amount"),
     ("fixed_with_inflation", "Fixed + Inflation"),
@@ -43,7 +43,14 @@ pub(super) const TAX_STATUS_OPTIONS: &[(&str, &str)] = &[
         "contribute_taxed_earnings_untaxed_when_used",
         "Roth (post-tax, tax-free withdrawal)",
     ),
-    ("contribute_taxed_earnings_taxed", "Taxed Both Ways"),
+    (
+        "contribute_taxed_earnings_taxed",
+        "Taxed Yearly (earnings as capital gains)",
+    ),
+    (
+        "contribute_taxed_earnings_taxed_as_income",
+        "Taxed Yearly (interest as income)",
+    ),
     (
         "contribute_pretax_taxed_when_used",
         "Traditional (pre-tax, taxed on withdrawal)",

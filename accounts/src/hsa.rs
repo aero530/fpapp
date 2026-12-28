@@ -102,7 +102,7 @@ impl Account for Hsa {
         })
     }
     fn get_plot_data(&self) -> Vec<PlotDataSet> {
-        self.analysis.get_plot_data()
+        self.analysis.get_matching_plot_data()
     }
     fn simulate(
         &mut self,
@@ -129,28 +129,35 @@ impl Account for Hsa {
             self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
 
         // Add earnings to earnings and value tables
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                totals.get_income(year),
+                totals.get_earned_income(year),
                 year,
                 settings,
             );
-            result.employer_contribution =
-                fixed_with_inflation(self.employer_contribution, year, settings);
+            // The employer amount follows the same indexing as your own
+            // contribution: it grows with inflation only when the
+            // contribution type is Fixed + Inflation.
+            result.employer_contribution = match self.contribution_type {
+                ContributionOptions::FixedWithInflation => {
+                    fixed_with_inflation(self.employer_contribution, year, settings)
+                }
+                _ => self.employer_contribution,
+            };
         }
 
         // Add contribution to contribution and value tables
         self.analysis
             .contributions
-            .update(year, result.contribution + result.employer_contribution);
+            .insert(year, result.contribution);
         self.analysis
             .employer_contributions
-            .update(year, result.employer_contribution);
+            .insert(year, result.employer_contribution);
         self.analysis
             .value
             .update(year, result.contribution + result.employer_contribution);
@@ -169,7 +176,7 @@ impl Account for Hsa {
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         // HSA tax treatment (the only supported status, validated in init):
@@ -183,6 +190,7 @@ impl Account for Hsa {
             income_taxable: -result.contribution,
             capital_gains: 0_f64,
             income: 0_f64,
+            ..Default::default()
         })
     }
 }
@@ -246,6 +254,42 @@ mod tests {
         assert_approx_eq!(f64, impact.healthcare_expense, -800.0);
         // balance = 1000 + 500 contribution - 800 withdrawal
         assert_approx_eq!(f64, account.get_value(2000).unwrap(), 700.0);
+    }
+
+    #[test]
+    fn hsa_employer_contribution_follows_the_contribution_type() {
+        // 5% test inflation, one year after year_start
+        let settings = test_settings_values();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2001, false).unwrap();
+
+        let mut account = test_account();
+        account.employer_contribution = 1000.0;
+        account.init(None, &settings).unwrap();
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        // Fixed: the employer amount stays nominal, and is kept out of the
+        // employee contribution series
+        assert_approx_eq!(
+            f64,
+            account.analysis.employer_contributions.get(2001).unwrap(),
+            1000.0
+        );
+        assert_approx_eq!(
+            f64,
+            account.analysis.contributions.get(2001).unwrap(),
+            500.0
+        );
+
+        let mut account = test_account();
+        account.employer_contribution = 1000.0;
+        account.contribution_type = ContributionOptions::FixedWithInflation;
+        account.init(None, &settings).unwrap();
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        assert_approx_eq!(
+            f64,
+            account.analysis.employer_contributions.get(2001).unwrap(),
+            1050.0
+        );
     }
 
     #[test]
