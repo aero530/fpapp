@@ -428,6 +428,9 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
 
 /// Format a dollar value with thousands separators: "$1,234,567" or "-$42".
 pub(crate) fn fmt_dollars(v: f64) -> String {
+    // Round, not truncate: an axis mark computed as 999999.9999999 must
+    // read "$1,000,000".  Rounding first also keeps "-$0" from appearing.
+    let v = v.round();
     let sign = if v < 0.0 { "-" } else { "" };
     let s = (v.abs() as i64).to_string();
     let with_commas = s
@@ -449,6 +452,8 @@ pub(crate) fn dollar_plot(
     egui_plot::Plot::new(id)
         .height(height)
         .legend(egui_plot::Legend::default())
+        // axis labels read "$1,000,000" rather than "1000000"
+        .y_axis_formatter(|mark, _range| fmt_dollars(mark.value))
         .label_formatter(|pos| match pos {
             egui_plot::HoverPosition::NearDataPoint {
                 plot_name,
@@ -542,10 +547,14 @@ mod tests {
     #[test]
     fn fmt_dollars_formats_with_separators_and_sign() {
         assert_eq!(fmt_dollars(0.0), "$0");
-        assert_eq!(fmt_dollars(1234567.89), "$1,234,567");
+        assert_eq!(fmt_dollars(1234567.89), "$1,234,568");
         assert_eq!(fmt_dollars(-42.0), "-$42");
         assert_eq!(fmt_dollars(999.0), "$999");
         assert_eq!(fmt_dollars(1000.0), "$1,000");
+        // values a hair off a round number (as axis marks can be) round to it
+        assert_eq!(fmt_dollars(999999.9999999), "$1,000,000");
+        assert_eq!(fmt_dollars(-0.2), "$0");
+        assert_eq!(fmt_dollars(-2500000.4), "-$2,500,000");
     }
 
     use egui_kittest::kittest::Queryable;
