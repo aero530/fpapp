@@ -115,8 +115,23 @@ pub fn bend_points(eligibility_year: u32, growth: f64) -> (f64, f64) {
     )
 }
 
+/// What the formula made of one year of earnings
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct IndexedYear {
+    pub year: u32,
+    /// Earnings as given, in that year's dollars
+    pub earnings: f64,
+    /// The most that counted that year
+    pub taxable_maximum: f64,
+    /// Earnings after the cap, indexed to the average wage of the year the
+    /// worker turns 60 (years from 60 on count at face value)
+    pub indexed: f64,
+    /// Whether this is one of the highest 35 years, which are averaged
+    pub counted: bool,
+}
+
 /// The result of running an earnings record through the benefit formula
-#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
+#[derive(Debug, Default, Clone, Serialize, PartialEq)]
 pub struct PrimaryInsurance {
     /// Year the worker turns 62; the benefit is in this year's dollars
     pub eligibility_year: u32,
@@ -126,6 +141,12 @@ pub struct PrimaryInsurance {
     pub monthly: f64,
     /// Years with earnings among the 35 that were averaged
     pub years_counted: u32,
+    /// Year the worker turns 60: earlier earnings are indexed to its wages
+    pub index_year: u32,
+    /// The two bend points of the benefit formula for the eligibility year
+    pub bend_points: (f64, f64),
+    /// Every year of the record, in year order
+    pub years: Vec<IndexedYear>,
 }
 
 /// Work out the primary insurance amount for someone born in `year_born`
@@ -141,20 +162,34 @@ pub fn primary_insurance(
     let index_year = eligibility_year - 2;
     let index = wage_index(index_year, growth);
 
-    let mut indexed: Vec<f64> = earnings
+    let mut years: Vec<IndexedYear> = earnings
         .iter()
         .map(|(&year, &amount)| {
-            let counted = amount.clamp(0.0, taxable_maximum(year, growth));
-            if year < index_year {
-                counted * index / wage_index(year, growth)
-            } else {
-                counted
+            let taxable_maximum = taxable_maximum(year, growth);
+            let capped = amount.clamp(0.0, taxable_maximum);
+            IndexedYear {
+                year,
+                earnings: amount,
+                taxable_maximum,
+                indexed: if year < index_year {
+                    capped * index / wage_index(year, growth)
+                } else {
+                    capped
+                },
+                counted: false,
             }
         })
-        .filter(|amount| *amount > 0.0)
         .collect();
-    indexed.sort_by(|a, b| b.total_cmp(a));
-    indexed.truncate(COMPUTATION_YEARS);
+    // the highest 35 years with earnings are the ones averaged
+    let mut ranked: Vec<usize> = (0..years.len())
+        .filter(|&i| years[i].indexed > 0.0)
+        .collect();
+    ranked.sort_by(|&a, &b| years[b].indexed.total_cmp(&years[a].indexed));
+    ranked.truncate(COMPUTATION_YEARS);
+    for &i in &ranked {
+        years[i].counted = true;
+    }
+    let indexed: Vec<f64> = ranked.iter().map(|&i| years[i].indexed).collect();
 
     // rounded down to the dollar (the epsilon keeps an average that is a
     // whole number of dollars from dropping one through binary rounding)
@@ -170,6 +205,9 @@ pub fn primary_insurance(
         // an exact dime in decimal from dropping one through binary rounding)
         monthly: ((pia + 1e-9) * 10.0).floor() / 10.0,
         years_counted: indexed.len() as u32,
+        index_year,
+        bend_points: (first, second),
+        years,
     }
 }
 
@@ -270,7 +308,12 @@ mod tests {
         let at_max: BTreeMap<u32, f64> = (1985..=2024)
             .map(|year| (year, taxable_maximum(year, 0.0)))
             .collect();
-        assert_eq!(capped, primary_insurance(1963, &at_max, 0.0));
+        let at_max = primary_insurance(1963, &at_max, 0.0);
+        assert_eq!((capped.aime, capped.monthly), (at_max.aime, at_max.monthly));
+        // the working keeps what was earned beside what counted
+        assert_eq!(capped.years[20].earnings, 1e9);
+        assert_eq!(capped.years[20].indexed, at_max.years[20].indexed);
+        assert_eq!(capped.years.iter().filter(|y| y.counted).count(), 35);
     }
 
     #[test]
@@ -280,7 +323,10 @@ mod tests {
         let thirty_five: BTreeMap<u32, f64> = (1988..=2022).map(|y| (y, wage(y))).collect();
         let forty: BTreeMap<u32, f64> = (1983..=2022).map(|y| (y, wage(y))).collect();
         let full = primary_insurance(1963, &thirty_five, 0.0);
-        assert_eq!(full, primary_insurance(1963, &forty, 0.0));
+        let forty = primary_insurance(1963, &forty, 0.0);
+        assert_eq!((full.aime, full.monthly), (forty.aime, forty.monthly));
+        assert_eq!(forty.years.len(), 40);
+        assert_eq!(forty.years.iter().filter(|y| y.counted).count(), 35);
 
         // seventeen and a half years' worth of earnings halves the average
         let half: BTreeMap<u32, f64> = (1988..=2022).map(|y| (y, wage(y) / 2.0)).collect();

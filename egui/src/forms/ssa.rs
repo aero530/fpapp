@@ -262,6 +262,171 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
             a["earnings"] = json!({});
         }
         c |= widgets::table_editor(ui, a, "earnings");
+
+        if let Some(estimate) = app.ssa_estimates.get(uuid) {
+            ui.add_space(8.0);
+            ui.separator();
+            egui::CollapsingHeader::new("How the estimate was worked out")
+                .id_salt(format!("ssa_working_{}", uuid))
+                .show(ui, |ui| working(ui, estimate, uuid));
+        }
     }
     c
+}
+
+/// The steps of the benefit formula with this account's numbers in them
+fn working(ui: &mut egui::Ui, e: &accounts::SsaEstimate, uuid: &str) {
+    let dollars = widgets::fmt_dollars;
+    let monthly_today = e.annual_benefit_today / 12.0;
+    let (first, second) = e.bend_points;
+    let counted = e.years.iter().filter(|y| y.indexed.counted).count();
+    let total: f64 = e
+        .years
+        .iter()
+        .filter(|y| y.indexed.counted)
+        .map(|y| y.indexed.indexed)
+        .sum();
+
+    ui.strong("Monthly benefit by claiming age (today's dollars)");
+    egui::Grid::new(format!("ssa_ages_{}", uuid))
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("Age");
+            for (age, _) in &e.monthly_by_claim_age {
+                let text = egui::RichText::new(age.to_string());
+                ui.label(if *age == e.claim_age {
+                    text.strong()
+                } else {
+                    text
+                });
+            }
+            ui.end_row();
+            ui.label("Per month");
+            for (age, monthly) in &e.monthly_by_claim_age {
+                let text = egui::RichText::new(dollars(*monthly));
+                ui.label(if *age == e.claim_age {
+                    text.strong()
+                } else {
+                    text
+                });
+            }
+            ui.end_row();
+            ui.label("Share");
+            for (_, monthly) in &e.monthly_by_claim_age {
+                let share = if monthly_today > 0.0 {
+                    monthly / monthly_today * 100.0
+                } else {
+                    0.0
+                };
+                ui.label(format!("{:.1}%", share));
+            }
+            ui.end_row();
+        });
+    ui.label(format!(
+        "The plan claims at {}: {} a month, {:.1}% of the full benefit. Every column uses the same earnings, up to the year before this benefit starts.",
+        e.claim_age,
+        dollars(monthly_today * e.claim_factor),
+        e.claim_factor * 100.0,
+    ));
+
+    ui.add_space(8.0);
+    ui.strong("The formula");
+    egui::Grid::new(format!("ssa_steps_{}", uuid))
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Years averaged:");
+            ui.label(format!(
+                "{} with earnings, of the 35 the formula uses{}",
+                counted,
+                if counted < 35 {
+                    " (the rest count as zero)"
+                } else {
+                    ""
+                }
+            ));
+            ui.end_row();
+            ui.label("Indexed earnings, total:");
+            ui.label(format!(
+                "{} (earnings before {} are scaled to that year's average wage)",
+                dollars(total),
+                e.index_year
+            ));
+            ui.end_row();
+            ui.label("Average indexed monthly earnings:");
+            ui.label(format!("{} (the total / 420 months)", dollars(e.aime)));
+            ui.end_row();
+            ui.label(format!("Bend points for {}:", e.eligibility_year));
+            ui.label(format!("{} and {}", dollars(first), dollars(second)));
+            ui.end_row();
+            ui.label("90% up to the first:");
+            ui.label(dollars(0.90 * e.aime.min(first)));
+            ui.end_row();
+            ui.label("32% between them:");
+            ui.label(dollars(0.32 * (e.aime.min(second) - first).max(0.0)));
+            ui.end_row();
+            ui.label("15% above the second:");
+            ui.label(dollars(0.15 * (e.aime - second).max(0.0)));
+            ui.end_row();
+            ui.label(format!(
+                "Monthly benefit in {} dollars:",
+                e.eligibility_year
+            ));
+            ui.label(format!(
+                "{} (at full retirement age {})",
+                dollars(e.monthly_at_62),
+                e.full_retirement_age
+            ));
+            ui.end_row();
+            ui.label("In today's dollars:");
+            ui.label(format!(
+                "{} a month, {} a year",
+                dollars(monthly_today),
+                dollars(e.annual_benefit_today)
+            ));
+            ui.end_row();
+        });
+
+    ui.add_space(8.0);
+    ui.strong("Earnings by year");
+    ui.label("Years marked with a tick are the highest 35 and are the ones averaged.");
+    egui::ScrollArea::vertical()
+        .id_salt(format!("ssa_years_scroll_{}", uuid))
+        .max_height(280.0)
+        .show(ui, |ui| {
+            egui::Grid::new(format!("ssa_years_{}", uuid))
+                .striped(true)
+                .num_columns(6)
+                .show(ui, |ui| {
+                    for heading in [
+                        "Year",
+                        "From",
+                        "Earnings",
+                        "Taxable maximum",
+                        "Indexed",
+                        "Counted",
+                    ] {
+                        ui.strong(heading);
+                    }
+                    ui.end_row();
+                    for y in &e.years {
+                        ui.label(y.indexed.year.to_string());
+                        ui.label(match y.source {
+                            accounts::EarningsSource::Recorded => "Earnings record",
+                            accounts::EarningsSource::Plan => "Income accounts",
+                            accounts::EarningsSource::Assumed => "Assumed",
+                        });
+                        ui.label(dollars(y.indexed.earnings));
+                        ui.label(dollars(y.indexed.taxable_maximum));
+                        ui.label(dollars(y.indexed.indexed));
+                        ui.label(if y.indexed.counted { "\u{2714}" } else { "" });
+                        ui.end_row();
+                    }
+                });
+        });
+
+    ui.add_space(8.0);
+    ui.strong("Comparing with your Social Security statement");
+    ui.label(
+        "The statement at ssa.gov is in today's dollars with no future growth in wages, and each of its claiming ages assumes you keep earning what you earned last year until that age. This estimate uses your plan's raises and the Real Wage Growth setting, so it is usually higher for someone years from retirement. To line the two up: enter your statement's earnings record above, set Real Wage Growth to 0 in Settings, and compare the full-retirement-age column. If you would rather plan on the statement's number, switch Benefit to \"Enter it myself\" and type it in (monthly figure x 12).",
+    );
 }

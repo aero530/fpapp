@@ -25,7 +25,7 @@ pub use simulation::{Dates, PlanSummary, PlotDataSet, Table, TableGroup, YearlyT
 mod rules;
 
 mod ssa_estimate;
-pub use ssa_estimate::PrimaryInsurance;
+pub use ssa_estimate::{IndexedYear, PrimaryInsurance};
 
 mod college;
 use college::College;
@@ -56,7 +56,7 @@ use savings::Savings;
 
 mod ssa;
 use ssa::Ssa;
-pub use ssa::{SsaEstimate, SsaSummary};
+pub use ssa::{EarningsSource, EarningsYear, SsaEstimate, SsaSummary};
 
 mod runner;
 pub use runner::{AnalysisOutput, run, ssa_estimates};
@@ -485,8 +485,10 @@ mod sample_plan_tests {
         // from two recorded years, the income account and an assumed past
         let estimates = crate::ssa_estimates(&load_sample()).unwrap();
         assert_eq!(estimates.len(), 2);
-        let alex = estimates["c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"];
-        let jordan = estimates["c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5"];
+        let alex = &estimates["c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3"];
+        let jordan = &estimates["c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5"];
+        // Alex's benefit starts at retirement (65); Jordan claims at 67
+        assert_eq!((alex.claim_age, jordan.claim_age), (65, 67));
         assert!(close(alex.annual_benefit_today, 46038.0));
         assert!(close(jordan.annual_benefit_today, 38652.0));
         assert_eq!(
