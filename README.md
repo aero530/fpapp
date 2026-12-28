@@ -45,7 +45,7 @@ Program Files under a different name and this package leaves it alone.
 To build the MSI locally:
 
 ```powershell
-.\installer\build.ps1            # -> target\installer\FinancialPlanner-5.1.0-x64.msi
+.\installer\build.ps1            # -> target\installer\FinancialPlanner-5.2.0-x64.msi
 .\installer\verify.ps1           # installs it, launches it, uninstalls it again
 ```
 
@@ -265,3 +265,13 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Retire the deprecated tauri version (tagged `tauri-final` before removal)
 - Add a per-user Windows installer (MSI), built and verified by CI on a `v*` tag
 - Publish the web build to GitHub Pages as an online demo
+
+### v5.2.0 - 12/27/26 ###
+
+- Fix the modelling issues found in a code review (see `CODE_REVIEW.md`): Social Security indexing and household taxation, shortfall-driven withdrawals, loan and mortgage amortisation
+- Add cash rules: a buffer, sweeping surplus cash into savings, and covering shortfalls from savings
+- Add Social Security claiming age, spousal and survivor benefits, the earnings test and a benefit-cut what-if
+- Add a spouse / partner, federal tax brackets by filing status, contribution limits, required minimum distributions, the early-withdrawal penalty and Roth conversions
+- Add education expenses paid from college accounts, one-off events, net worth and CSV export
+- Add a plan-health summary, a today's-dollars view, Monte Carlo analysis and plan comparison to the dashboard
+- Warn before discarding unsaved changes

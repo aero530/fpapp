@@ -38,7 +38,7 @@
 
 .EXAMPLE
     .\installer\build.ps1
-    Build a release binary and produce target/installer/FinancialPlanner-5.1.0-x64.msi
+    Build a release binary and produce target/installer/FinancialPlanner-5.2.0-x64.msi
 
 .EXAMPLE
     .\installer\build.ps1 -SkipBuild -Version 5.2.0
