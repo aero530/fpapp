@@ -18,6 +18,18 @@ extern "C" {
     #[wasm_bindgen(catch, js_name = openJsonFile)]
     async fn open_json_file(remember: bool) -> Result<JsValue, JsValue>;
 
+    /// Stop treating any file as the one "Save" writes back to.
+    #[wasm_bindgen(js_name = forgetCurrentFile)]
+    fn forget_current_file_js();
+
+    /// The file just picked loaded as a plan: "Save" now writes back to it.
+    #[wasm_bindgen(js_name = acceptOpenedFile)]
+    fn accept_opened_file_js();
+
+    /// Warn before the page is left while there are unsaved edits.
+    #[wasm_bindgen(js_name = setUnsavedChanges)]
+    fn set_unsaved_changes_js(unsaved: bool);
+
     /// Resolves to `{name}`, or null when the user cancelled.
     #[wasm_bindgen(catch, js_name = exportTextFile)]
     async fn export_text_file(suggested_name: String, text: String) -> Result<JsValue, JsValue>;
@@ -35,6 +47,21 @@ impl FileIo {
     /// Ask the user for a plan file and read it.
     pub fn open(&self) {
         self.pick(true);
+    }
+
+    /// A new plan has no file: the next "Save" must ask where to put it.
+    pub fn forget_current_file(&self) {
+        forget_current_file_js();
+    }
+
+    /// The picked file turned out to be a plan.
+    pub fn accept_opened(&self) {
+        accept_opened_file_js();
+    }
+
+    /// Tell the page whether leaving it would lose edits.
+    pub fn set_unsaved(&self, unsaved: bool) {
+        set_unsaved_changes_js(unsaved);
     }
 
     /// Ask for a second plan file to compare against.  The file "Save" writes
@@ -138,6 +165,16 @@ fn describe(err: &JsValue) -> String {
     err.as_string()
         .or_else(|| field(err, "message"))
         .unwrap_or_else(|| String::from("the browser reported an unknown error"))
+}
+
+/// The browser build has no file beside the plan to keep a copy in; the
+/// page-leave warning covers unsaved edits instead.
+pub fn autosave(_path: &std::path::Path, _text: &str) -> std::io::Result<()> {
+    Ok(())
+}
+pub fn clear_autosave(_path: &std::path::Path) {}
+pub fn newer_autosave(_path: &std::path::Path) -> Option<String> {
+    None
 }
 
 /// The calendar year, from the browser's clock.

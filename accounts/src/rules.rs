@@ -22,7 +22,11 @@ pub const HSA_CATCH_UP_AGE: u32 = 55;
 pub const HSA_CATCH_UP: f64 = 1000.0;
 /// Federal HSA contribution limits by year: (year, self-only, family).
 /// Add a row when the IRS publishes a new year's figures.
-const HSA_LIMITS: [(u32, f64, f64); 2] = [(2025, 4300.0, 8550.0), (2026, 4400.0, 8750.0)];
+const HSA_LIMITS: [(u32, f64, f64); 3] = [
+    (2025, 4300.0, 8550.0),
+    (2026, 4400.0, 8750.0),
+    (2027, 4500.0, 9000.0),
+];
 
 /// The federal HSA contribution limit for `year`, for self-only or family
 /// cover.  Years outside the table use its nearest year: the limit is
@@ -36,6 +40,19 @@ pub fn hsa_limit(family: bool, year: u32) -> f64 {
         .copied()
         .unwrap_or(HSA_LIMITS[HSA_LIMITS.len() - 1]);
     if family { with_family } else { self_only }
+}
+
+/// Full retirement age for someone born in `year_born`: 65 up to 1937,
+/// rising two months a year to 66 for 1943-1954, then two months a year
+/// again to 67 for 1960 and later.
+pub fn full_retirement_age(year_born: u32) -> f64 {
+    match year_born {
+        0..=1937 => 65.0,
+        1938..=1942 => 65.0 + (year_born - 1937) as f64 * 2.0 / 12.0,
+        1943..=1954 => 66.0,
+        1955..=1959 => 66.0 + (year_born - 1954) as f64 * 2.0 / 12.0,
+        _ => 67.0,
+    }
 }
 
 /// The share of the full-retirement-age benefit paid when a worker claims at
@@ -115,6 +132,17 @@ mod tests {
         assert!(close(spousal_factor(62.0, 67.0), 0.65));
         assert!(close(spousal_factor(67.0, 67.0), 1.0));
         assert!(close(spousal_factor(70.0, 67.0), 1.0));
+    }
+
+    #[test]
+    fn full_retirement_age_follows_the_birth_year() {
+        assert_eq!(full_retirement_age(1930), 65.0);
+        assert!(close(full_retirement_age(1940), 65.5));
+        assert_eq!(full_retirement_age(1950), 66.0);
+        assert!(close(full_retirement_age(1957), 66.5));
+        assert!(close(full_retirement_age(1959), 66.0 + 10.0 / 12.0));
+        assert_eq!(full_retirement_age(1960), 67.0);
+        assert_eq!(full_retirement_age(1990), 67.0);
     }
 
     #[test]

@@ -188,7 +188,9 @@ const YEAR_KEYWORDS: &[&str] = &[
 ];
 
 fn parse_year_input(s: &str) -> Option<Value> {
-    let s = s.trim();
+    // spaces are allowed anywhere: "yearRetire - 1"
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let s = s.as_str();
     // ConstantInt — raw integer
     if let Ok(n) = s.parse::<u32>() {
         return Some(json!(n));
@@ -200,7 +202,8 @@ fn parse_year_input(s: &str) -> Option<Value> {
         }
         // Calculate — {"base": "yearRetire", "delta": N}
         if let Some(rest) = s.strip_prefix(kw)
-            && let Ok(delta) = rest.parse::<i64>()
+            // the engine stores the offset as a 32-bit number
+            && let Ok(delta) = rest.parse::<i32>()
         {
             return Some(json!({"base": kw, "delta": delta}));
         }
@@ -251,8 +254,9 @@ const PERCENT_KEYWORDS: &[&str] = &["inflationBase"];
 fn parse_percent_input(s: &str) -> Option<Value> {
     let s = s.trim();
     // ConstantFloat — raw number
+    // ("nan" and "inf" parse as numbers but cannot be stored)
     if let Ok(n) = s.parse::<f64>() {
-        return Some(json!(n));
+        return n.is_finite().then(|| json!(n));
     }
     // ConstantString / Calculate — raw keyword string
     if PERCENT_KEYWORDS.contains(&s) {
@@ -365,9 +369,13 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
                     if ui
                         .add_sized(
                             [YEAR_W, row_h],
+                            // commit a typed year when editing ends: the
+                            // rows are kept in year order, so committing
+                            // each keystroke would move the row mid-edit
                             egui::DragValue::new(&mut year_n)
                                 .speed(1)
                                 .range(1850..=2200)
+                                .update_while_editing(false)
                                 .clamp_existing_to_range(false),
                         )
                         .changed()
@@ -383,7 +391,15 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
                         }
                     }
                     if ui
-                        .add_sized([AMOUNT_W, row_h], egui::DragValue::new(amount).speed(100.0))
+                        .add_sized(
+                            [AMOUNT_W, row_h],
+                            // recorded amounts are never negative (the
+                            // engine rejects a negative one)
+                            egui::DragValue::new(amount)
+                                .speed(100.0)
+                                .range(0.0..=f64::MAX)
+                                .clamp_existing_to_range(false),
+                        )
                         .changed()
                     {
                         changed = true;
@@ -479,11 +495,16 @@ pub fn plot_datasets(
     datasets: &[accounts::PlotDataSet],
     title: &str,
     height: f32,
+    convert: impl Fn(u32, f64) -> f64,
 ) {
     ui.label(title);
     dollar_plot(id, height).show(ui, |plot_ui| {
         for ds in datasets {
-            let points: egui_plot::PlotPoints = ds.data.iter().map(|p| [p.x as f64, p.y]).collect();
+            let points: egui_plot::PlotPoints = ds
+                .data
+                .iter()
+                .map(|p| [p.x as f64, convert(p.x, p.y)])
+                .collect();
             plot_ui.line(egui_plot::Line::new(&ds.label, points));
         }
     });

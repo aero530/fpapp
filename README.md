@@ -19,6 +19,7 @@ from and written to your own computer and is never uploaded anywhere.
   - Income
   - Retirement (IRA, Roth IRA, 401K)
   - Social Security
+  - Pensions and annuities
   - College Savings (529)
   - Expenses (such as grocery, car, utilities, insurance, entertainment, rent, etc.)
   - Loans (student, car, etc.)
@@ -280,3 +281,7 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Add education expenses paid from college accounts, one-off events, net worth and CSV export
 - Add a plan-health summary, a today's-dollars view, Monte Carlo analysis and plan comparison to the dashboard
 - Warn before discarding unsaved changes
+- Fix the issues found in a second code review (see `CODE_REVIEW_2.md`): plan files can no longer be corrupted or overwritten by mistake, shortfall withdrawals pay the early-withdrawal penalty, Monte Carlo and Plan Health use the same test
+- Add cash on hand today, payroll and state tax, filing status that follows the household, Medicare premiums, pensions, buying and selling a home, and savings taxed when sold
+- Add a claiming-age comparison, bracket-filling Roth conversions, withdrawal order by tax type, goal seek, scenarios, returns that change with age and a market-history Monte Carlo
+- Add Social Security statement import, Cash Flow, Checks and Built-in Figures pages, undo and redo, autosave and backups, and a printable report

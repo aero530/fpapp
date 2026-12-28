@@ -1,11 +1,16 @@
 mod analyze;
 mod app;
+mod cashflow;
+mod checks;
 mod dashboard;
 mod forms;
 mod logger;
 mod nav;
 mod platform;
+mod report;
 mod settings_view;
+mod statement;
+mod whatif;
 mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]

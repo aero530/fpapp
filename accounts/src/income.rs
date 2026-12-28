@@ -77,6 +77,7 @@ impl Account for Income {
         self.name.clone()
     }
     fn init(&mut self, linked_dates: Option<Dates>, settings: &Settings) -> Result<(), Error> {
+        require_rate_above_neg_100(self.raise.value(settings), "yearly raise")?;
         if linked_dates.is_some() {
             return Err(Error::config("linked account dates provided but not used"));
         }

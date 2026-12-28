@@ -79,6 +79,21 @@ pub struct YearlyTotals {
     pub education_expense_total: Table,
     /// tax penalties charged in a year (included in tax_burden)
     pub penalty: Table,
+    /// Social Security and Medicare tax on wages (included in tax_burden)
+    #[serde(default)]
+    pub payroll_tax: Table,
+    /// state income tax (included in tax_burden)
+    #[serde(default)]
+    pub state_tax: Table,
+    /// healthcare costs paid from cash (what no HSA covered)
+    #[serde(default)]
+    pub healthcare_from_cash: Table,
+    /// education costs paid from cash (what no college account covered)
+    #[serde(default)]
+    pub education_from_cash: Table,
+    /// cash moved into savings by the sweep
+    #[serde(default)]
+    pub swept: Table,
     /// total value of all college accounts
     pub college: Table,
     /// total outstanding loan and mortgage balances
@@ -150,6 +165,11 @@ impl YearlyTotals {
                 self.education_expense.insert(year, 0_f64);
                 self.education_expense_total.insert(year, 0_f64);
                 self.penalty.insert(year, 0_f64);
+                self.payroll_tax.insert(year, 0_f64);
+                self.state_tax.insert(year, 0_f64);
+                self.healthcare_from_cash.insert(year, 0_f64);
+                self.education_from_cash.insert(year, 0_f64);
+                self.swept.insert(year, 0_f64);
                 self.college.insert(year, 0_f64);
                 self.debt.insert(year, 0_f64);
                 self.home_value.insert(year, 0_f64);
@@ -248,7 +268,8 @@ impl YearlyTotals {
                 .get(year)
                 .unwrap_or_default()
                 .max(0_f64)
-            + self.penalty.get(year).unwrap_or_default();
+            + self.penalty.get(year).unwrap_or_default()
+            + self.payroll_tax.get(year).unwrap_or_default();
         let tax = settings.tax_with_ssa(
             year,
             self.ordinary_before_ssa(year),
@@ -269,6 +290,8 @@ impl YearlyTotals {
         let tax_burden = self.total_tax(year, settings);
         // log what income was after paying taxes
         self.tax_burden.insert(year, tax_burden);
+        self.state_tax
+            .insert(year, self.state_tax_due(year, settings));
 
         // take income tax payment out of net
         self.net.update(year, -tax_burden);
@@ -284,27 +307,70 @@ impl YearlyTotals {
         taxable: bool,
         settings: &Settings,
     ) {
+        self.record_shortfall_withdrawal_with_gain(year, amount, taxable, 0_f64, settings)
+    }
+    /// As `record_shortfall_withdrawal`, when `gain` of the amount is a
+    /// realised capital gain
+    pub fn record_shortfall_withdrawal_with_gain(
+        &mut self,
+        year: u32,
+        amount: f64,
+        taxable: bool,
+        gain: f64,
+        settings: &Settings,
+    ) {
         self.income.update(year, amount);
         self.net.update(year, amount);
         if taxable {
             self.income_taxable.update(year, amount);
+        }
+        if gain > 0_f64 {
+            self.capital_gains.update(year, gain);
+        }
+        if taxable || gain > 0_f64 || self.penalty.get(year).unwrap_or_default() > 0_f64 {
             self.settle_ssa_tax(year, settings);
             let tax = self.total_tax(year, settings);
             let already_paid = self.tax_burden.insert(year, tax).unwrap_or_default();
+            self.state_tax
+                .insert(year, self.state_tax_due(year, settings));
             self.net.update(year, already_paid - tax);
         }
     }
-    /// Income tax, capital-gains tax and penalties due on the year's totals
+    /// Put the cash held at the start of the plan into its first year
+    pub fn add_starting_cash(&mut self, year: u32, amount: f64) {
+        self.net.update(year, amount);
+    }
+    /// Record the year's Social Security and Medicare tax on wages.  Call
+    /// before the shortfall is worked out and the year's tax is paid.
+    pub fn set_payroll_tax(&mut self, year: u32, amount: f64) {
+        self.payroll_tax.insert(year, amount);
+    }
+    fn state_tax_due(&self, year: u32, settings: &Settings) -> f64 {
+        settings.state_tax(
+            self.ordinary_before_ssa(year),
+            self.capital_gains.get(year).unwrap_or_default(),
+        )
+    }
+    /// Add a penalty charged at settlement.  Call before the withdrawal that
+    /// caused it is recorded, so the tax worked out then includes it.
+    pub fn add_penalty(&mut self, year: u32, amount: f64) {
+        self.penalty.update(year, amount);
+    }
+    /// Federal and state income tax, capital-gains tax, payroll tax and
+    /// penalties due on the year's totals
     fn total_tax(&self, year: u32, settings: &Settings) -> f64 {
         settings.income_tax(
             year,
             self.income_taxable.get(year).unwrap_or_default(),
             self.capital_gains.get(year).unwrap_or_default(),
-        ) + self.penalty.get(year).unwrap_or_default()
+        ) + self.state_tax_due(year, settings)
+            + self.payroll_tax.get(year).unwrap_or_default()
+            + self.penalty.get(year).unwrap_or_default()
     }
     /// Move cash out of net into a savings account (the amount is not an
     /// expense: it stays part of the household's assets)
     pub fn sweep_from_net(&mut self, year: u32, amount: f64) {
+        self.swept.update(year, amount);
         self.net.update(year, -amount);
     }
     /// Pay for expenses for the year
@@ -315,8 +381,9 @@ impl YearlyTotals {
     /// Remove healthcare expenses from net (these could also be covered by HSA accounts)
     pub fn pay_healthcare_expenses_from_net(&mut self, year: u32) {
         if self.healthcare_expense.get(year).unwrap_or_default() > 0_f64 {
-            self.net
-                .update(year, -self.healthcare_expense.get(year).unwrap_or_default());
+            let outstanding = self.healthcare_expense.get(year).unwrap_or_default();
+            self.net.update(year, -outstanding);
+            self.healthcare_from_cash.update(year, outstanding);
             self.healthcare_expense.insert(year, 0_f64);
         }
     }
@@ -326,6 +393,7 @@ impl YearlyTotals {
         let outstanding = self.education_expense.get(year).unwrap_or_default();
         if outstanding > 0_f64 {
             self.net.update(year, -outstanding);
+            self.education_from_cash.update(year, outstanding);
             self.education_expense.insert(year, 0_f64);
         }
     }
@@ -377,7 +445,12 @@ impl YearlyTotals {
     }
     /// The year-by-year totals as CSV text, one row per simulated year
     pub fn to_csv(&self) -> String {
-        let columns: [(&str, &Table); 19] = [
+        self.to_csv_with(|_, value| value)
+    }
+    /// The year-by-year totals as CSV text with every amount passed through
+    /// `convert(year, amount)`, e.g. to take inflation out
+    pub fn to_csv_with(&self, convert: impl Fn(u32, f64) -> f64) -> String {
+        let columns: [(&str, &Table); 21] = [
             ("income", &self.income),
             ("earned_income", &self.earned_income),
             ("social_security", &self.ssa_benefit),
@@ -385,6 +458,8 @@ impl YearlyTotals {
             ("taxable_income", &self.income_taxable),
             ("capital_gains", &self.capital_gains),
             ("tax", &self.tax_burden),
+            ("payroll_tax", &self.payroll_tax),
+            ("state_tax", &self.state_tax),
             ("penalties", &self.penalty),
             ("expenses", &self.expense),
             ("healthcare", &self.healthcare_expense_total),
@@ -407,7 +482,8 @@ impl YearlyTotals {
         for year in self.years() {
             out.push_str(&year.to_string());
             for (_, table) in &columns {
-                out.push_str(&format!(",{:.2}", table.get(year).unwrap_or_default()));
+                let value = convert(year, table.get(year).unwrap_or_default());
+                out.push_str(&format!(",{:.2}", value));
             }
             out.push('\n');
         }

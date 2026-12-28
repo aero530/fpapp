@@ -115,7 +115,8 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
                             // the figure is the benefit at full retirement
                             // age, so the claiming age must keep applying
                             if a["claimAge"].is_null() {
-                                a["claimAge"] = json!(67);
+                                // the age the estimate was being adjusted for
+                                a["claimAge"] = json!(estimate.claim_age);
                             }
                             c = true;
                         }
@@ -203,12 +204,24 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
             ui.end_row();
         }
         if by_age || estimated {
+            // the statutory age for the owner's birth year until one is entered
+            let statutory = {
+                let settings = &app.data["settings"];
+                let born = if a["owner"].as_str() == Some("spouse") {
+                    settings["spouse"]["yearBorn"].as_u64()
+                } else {
+                    settings["yearBorn"].as_u64()
+                };
+                born.map(|year| accounts::full_retirement_age(year as u32))
+                    .unwrap_or(67.0)
+            };
             if a["fullRetirementAge"].is_null() {
-                a["fullRetirementAge"] = json!(67.0);
+                a["fullRetirementAge"] = json!(statutory);
             }
-            ui.label("Full Retirement Age:").on_hover_text(
-                "67 for anyone born in 1960 or later; between 66 and 67 for those born 1955-1959",
-            );
+            ui.label("Full Retirement Age:").on_hover_text(format!(
+                "67 for anyone born in 1960 or later; between 66 and 67 for those born 1955-1959. For the owner's birth year it is {:.2}.",
+                statutory
+            ));
             let mut fra = a["fullRetirementAge"].as_f64().unwrap_or(67.0);
             if ui
                 .add(
@@ -266,6 +279,19 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
     });
 
     if estimated {
+        ui.add_space(8.0);
+        ui.separator();
+        let mut statement = a["statementMode"].as_bool().unwrap_or(false);
+        if ui
+            .checkbox(&mut statement, "Work it out the way my Social Security statement does")
+            .on_hover_text(
+                "The statement assumes you keep earning what you earned last year until you claim, and that average wages do not grow, which gives its figures in today's dollars. Tick this to compare the estimate with your statement. Unticked, the estimate uses the raises in your income accounts and the wage growth in Settings, which usually gives a larger figure.",
+            )
+            .changed()
+        {
+            a["statementMode"] = json!(statement);
+            c = true;
+        }
         ui.add_space(8.0);
         ui.separator();
         c |= earnings_accounts(ui, a, app);
@@ -507,4 +533,131 @@ fn working(ui: &mut egui::Ui, e: &accounts::SsaEstimate, uuid: &str) {
     ui.label(
         "The statement at ssa.gov is in today's dollars with no future growth in wages, and each of its claiming ages assumes you keep earning what you earned last year until that age. This estimate uses your plan's raises and the Real Wage Growth setting, so it is usually higher for someone years from retirement. To line the two up: enter your statement's earnings record above, set Real Wage Growth to 0 in Settings, and compare the full-retirement-age column. If you would rather plan on the statement's number, switch Benefit to \"Enter it myself\" and type it in (monthly figure x 12).",
     );
+}
+
+/// Parts of the Social Security page that change the app as well as the
+/// account: importing a statement and comparing claiming ages.
+pub(super) fn extras(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str, a: &mut Value) -> bool {
+    let mut c = false;
+    let source = a["benefitSource"].as_str().unwrap_or("manual").to_string();
+
+    if source == "estimate" {
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new("Import earnings from a Social Security statement")
+            .id_salt(format!("ssa_import_{}", uuid))
+            .show(ui, |ui| {
+                ui.label(
+                    "Sign in at ssa.gov/myaccount and open your earnings record. Copy the table of years and paste it here, or open the XML file offered under \"Download your statement data\" in a text editor and paste all of it.",
+                );
+                ui.add(
+                    egui::TextEdit::multiline(&mut app.statement_text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("2023\t$68,400\t$68,400\n2022\t$64,100\t$64,100\n..."),
+                );
+                let found = crate::statement::parse_earnings(&app.statement_text);
+                ui.horizontal(|ui| {
+                    if let (Some(first), Some(last)) = (found.first(), found.last()) {
+                        ui.label(format!(
+                            "Found {} years, {} to {}.",
+                            found.len(),
+                            first.0,
+                            last.0
+                        ));
+                    } else if !app.statement_text.trim().is_empty() {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 150, 40),
+                            "No years with earnings found in this text.",
+                        );
+                    }
+                    if ui
+                        .add_enabled(!found.is_empty(), egui::Button::new("Add to the earnings record"))
+                        .on_hover_text(
+                            "Put these years into the earnings record above. A year already there is replaced.",
+                        )
+                        .clicked()
+                    {
+                        if !a["earnings"].is_object() {
+                            a["earnings"] = json!({});
+                        }
+                        for (year, amount) in &found {
+                            a["earnings"][year.to_string()] = json!(amount);
+                        }
+                        app.statement_text.clear();
+                        c = true;
+                    }
+                });
+            });
+    }
+
+    if source != "off" {
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new("Compare claiming ages")
+            .id_salt(format!("ssa_claim_{}", uuid))
+            .show(ui, |ui| {
+                ui.label(
+                    "Runs the whole plan once for each claiming age from 62 to 70 on this benefit, leaving everything else as it is.",
+                );
+                if ui.button("Compare").clicked() {
+                    app.run_claiming_comparison(uuid);
+                }
+                let Some((_, rows)) = app
+                    .claim_rows
+                    .as_ref()
+                    .filter(|(for_uuid, _)| for_uuid == uuid)
+                else {
+                    return;
+                };
+                let best = crate::whatif::best_claim_age(rows);
+                let current = a["claimAge"].as_u64().map(|age| age as u32);
+                let good = egui::Color32::from_rgb(60, 160, 90);
+                let bad = egui::Color32::from_rgb(220, 60, 60);
+                let mut choose = None;
+                egui::Grid::new(format!("ssa_claim_grid_{}", uuid))
+                    .striped(true)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("Claim at");
+                        ui.strong("Benefit per year");
+                        ui.strong("All benefits over the plan");
+                        ui.strong("Net worth at the end");
+                        ui.strong("Money lasts?");
+                        ui.strong("");
+                        ui.end_row();
+                        for row in rows {
+                            let mark = if Some(row.age) == best { "  ★" } else { "" };
+                            ui.label(format!("{}{}", row.age, mark));
+                            ui.label(widgets::fmt_dollars(row.yearly_benefit));
+                            ui.label(widgets::fmt_dollars(row.lifetime_benefits));
+                            ui.label(widgets::fmt_dollars(row.end_net_worth));
+                            if row.funded {
+                                ui.colored_label(good, "Yes");
+                            } else {
+                                ui.colored_label(bad, "No");
+                            }
+                            if Some(row.age) == current {
+                                ui.weak("in the plan");
+                            } else if ui
+                                .push_id(row.age, |ui| ui.small_button("Use"))
+                                .inner
+                                .clicked()
+                            {
+                                choose = Some(row.age);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.weak(
+                    "All amounts are in today's dollars. Benefits over the plan are the household's, so a spouse's or survivor's benefit that depends on this one is counted. ★ marks the age that leaves the most at the end.",
+                );
+                if let Some(age) = choose {
+                    a["claimAge"] = json!(age);
+                    if a["fullRetirementAge"].is_null() {
+                        a["fullRetirementAge"] = json!(67.0);
+                    }
+                    c = true;
+                }
+            });
+    }
+    c
 }

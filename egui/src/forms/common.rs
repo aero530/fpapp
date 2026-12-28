@@ -30,15 +30,56 @@ pub(super) fn owner_row(
         .show_ui(ui, |ui| {
             if ui.selectable_label(!is_spouse, "You").clicked() && is_spouse {
                 a["owner"] = json!("self");
+                retarget_owner_years(a, false);
                 changed = true;
             }
             if ui.selectable_label(is_spouse, "Spouse").clicked() && !is_spouse {
                 a["owner"] = json!("spouse");
+                retarget_owner_years(a, true);
                 changed = true;
             }
         });
     ui.end_row();
     changed
+}
+
+/// The year fields of an account that may name a person's retirement or
+/// final year
+const OWNER_YEAR_FIELDS: &[&str] = &["startIn", "endIn", "startOut", "endOut"];
+
+/// Point an account's year keywords at its new owner: "yearRetire" and
+/// "yearDie" become "spouseRetire" and "spouseDie" when it becomes the
+/// spouse's, and back again.  An account handed to the spouse that still
+/// ended at "yearDie" would otherwise stop (or carry on) with the wrong
+/// person.
+pub(crate) fn retarget_owner_years(a: &mut Value, to_spouse: bool) {
+    const PAIRS: [(&str, &str); 2] = [("yearRetire", "spouseRetire"), ("yearDie", "spouseDie")];
+    let swap = |keyword: &str| -> Option<&'static str> {
+        PAIRS.iter().find_map(|&(own, spouse)| {
+            let (from, to) = if to_spouse {
+                (own, spouse)
+            } else {
+                (spouse, own)
+            };
+            (keyword == from).then_some(to)
+        })
+    };
+    for field in OWNER_YEAR_FIELDS {
+        let Some(value) = a.get_mut(*field) else {
+            continue;
+        };
+        // either the bare keyword or {"base": keyword, "delta": n}
+        let slot = if value.is_object() {
+            value.get_mut("base")
+        } else {
+            Some(value)
+        };
+        if let Some(slot) = slot
+            && let Some(replacement) = slot.as_str().and_then(swap)
+        {
+            *slot = json!(replacement);
+        }
+    }
 }
 
 /// Optional statutory contribution limit and catch-up allowance.
@@ -187,6 +228,70 @@ pub(super) fn yearly_return_row(ui: &mut egui::Ui, a: &mut Value, uuid: &str) ->
     c
 }
 
+/// A return that changes with age (a glide path), switched on by a tick box
+pub(super) fn glide_rows(ui: &mut egui::Ui, a: &mut Value, whose: &str) -> bool {
+    let mut c = false;
+    ui.label("");
+    let mut on = a["returnGlide"].is_object();
+    if ui
+        .checkbox(&mut on, "Return changes with age")
+        .on_hover_text(format!(
+            "Lower the yearly return as {whose} get older, as happens when savings move from stocks toward bonds. The return above applies until the first age, then moves in a straight line to the later return."
+        ))
+        .changed()
+    {
+        a["returnGlide"] = if on {
+            json!({ "fromAge": 55, "toAge": 70, "endReturn": 4.0 })
+        } else {
+            Value::Null
+        };
+        c = true;
+    }
+    ui.end_row();
+    if on && a["returnGlide"].is_object() {
+        let glide = &mut a["returnGlide"];
+        c |= widgets::u32_field(
+            ui,
+            "  Starts Falling After Age:",
+            glide,
+            "fromAge",
+            0..=120,
+            "The last age at the return above",
+        );
+        ui.end_row();
+        c |= widgets::u32_field(
+            ui,
+            "  Settles At Age:",
+            glide,
+            "toAge",
+            0..=120,
+            "From this age on the return is the later return below",
+        );
+        ui.end_row();
+        // the path cannot end before it starts
+        let from = glide["fromAge"].as_u64().unwrap_or(0);
+        if glide["toAge"].as_u64().unwrap_or(0) < from {
+            glide["toAge"] = json!(from);
+        }
+        ui.label("  Later Return (%):")
+            .on_hover_text("The yearly return once the path has settled");
+        let mut end = glide["endReturn"].as_f64().unwrap_or(0.0);
+        if ui
+            .add(
+                egui::DragValue::new(&mut end)
+                    .speed(0.1)
+                    .range(-99.0..=100.0),
+            )
+            .changed()
+        {
+            glide["endReturn"] = json!(end);
+            c = true;
+        }
+        ui.end_row();
+    }
+    c
+}
+
 /// Withdrawal type combo + withdrawal value rows.
 /// `options` selects the offered strategies (college accounts get a reduced
 /// list without Fraction of Savings) and `tooltip` describes them.
@@ -247,6 +352,7 @@ pub(super) const TAX_STATUS_TOOLTIP: &str = "How taxes impact this account:\n\
      Roth — paid with after-tax income, tax-free withdrawals\n\
      Taxed Yearly (capital gains) — after-tax contributions, each year's earnings taxed at the capital-gains rate\n\
      Taxed Yearly (interest as income) — after-tax contributions, each year's interest taxed as ordinary income\n\
+     Taxed When Sold (savings accounts) — after-tax contributions, nothing taxed while it grows, the growth in each withdrawal taxed as a capital gain\n\
      Traditional — pre-tax contributions, taxed on withdrawal\n\
      Tax-Free (HSA/529) — pre-tax contributions, tax-free withdrawals";
 
@@ -269,4 +375,27 @@ pub(super) fn notes_row(ui: &mut egui::Ui, a: &mut Value) -> bool {
     let c = widgets::notes_field(ui, a);
     ui.end_row();
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_owner_moves_the_year_keywords_with_it() {
+        let mut account = json!({
+            "startIn": "yearRetire",
+            "endIn": {"base": "yearDie", "delta": -1},
+            "startOut": 2040,
+            "endOut": "yearEnd",
+        });
+        retarget_owner_years(&mut account, true);
+        assert_eq!(account["startIn"], json!("spouseRetire"));
+        assert_eq!(account["endIn"], json!({"base": "spouseDie", "delta": -1}));
+        assert_eq!(account["startOut"], json!(2040));
+        assert_eq!(account["endOut"], json!("yearEnd"));
+        retarget_owner_years(&mut account, false);
+        assert_eq!(account["startIn"], json!("yearRetire"));
+        assert_eq!(account["endIn"], json!({"base": "yearDie", "delta": -1}));
+    }
 }

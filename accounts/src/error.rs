@@ -59,9 +59,10 @@ impl Error {
 /// account `init` validation so bad inputs fail fast with a clear message
 /// instead of surfacing as mid-simulation internal errors.
 pub(crate) fn require_non_negative(value: f64, field: &str) -> Result<(), Error> {
-    if value < 0_f64 {
+    // written so that NaN and infinity fail too
+    if !(value >= 0_f64 && value.is_finite()) {
         Err(Error::config(format!(
-            "{} must not be negative (got {})",
+            "{} must be a number that is not negative (got {})",
             field, value
         )))
     } else {
@@ -72,12 +73,36 @@ pub(crate) fn require_non_negative(value: f64, field: &str) -> Result<(), Error>
 /// Config error when a rate/return is -100% or below (a yearly factor of
 /// zero or less makes balances go negative or oscillate in sign).
 pub(crate) fn require_rate_above_neg_100(value: f64, field: &str) -> Result<(), Error> {
-    if value <= -100_f64 {
+    // written so that NaN (an unreadable percentage) and infinity fail too
+    if !(value > -100_f64 && value.is_finite()) {
         Err(Error::config(format!(
-            "{} must be greater than -100 percent (got {})",
+            "{} must be a number greater than -100 percent (got {})",
             field, value
         )))
     } else {
         Ok(())
+    }
+}
+
+/// Say so when an account's newest recorded balance is more than a year
+/// older than the plan's start: it is used as the opening balance as it
+/// stands, with nothing applied for the years in between.
+pub(crate) fn warn_if_stale(
+    table: &crate::simulation::Table,
+    name: &str,
+    settings: &crate::inputs::Settings,
+) {
+    let year_start = settings.year_start();
+    let Some((latest, _)) = table.iter().last() else {
+        return;
+    };
+    if latest + 1 < year_start {
+        log::warn!(
+            "'{}': the latest recorded balance is from {} and is used unchanged as the {} opening balance — add a row for {} to bring it up to date",
+            name,
+            latest,
+            year_start,
+            year_start - 1
+        );
     }
 }

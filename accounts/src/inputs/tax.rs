@@ -62,6 +62,9 @@ pub struct TaxTable {
     pub year: u32,
     /// Standard deduction
     pub standard_deduction: f64,
+    /// Extra standard deduction for each person aged 65 or over
+    #[serde(default)]
+    pub senior_deduction: f64,
     /// Ordinary-income brackets, lowest first
     pub brackets: Vec<TaxBracket>,
     /// Long-term capital-gains tiers, lowest first.  Gains sit on top of
@@ -136,32 +139,43 @@ const FEDERAL: [(u32, [Published; 2]); 3] = [
         ],
     ),
 ];
+/// Extra standard deduction per person aged 65 or over, for the years of
+/// `FEDERAL`: (single, married filing jointly), from the same revenue
+/// procedures.
+const FEDERAL_SENIOR: [(f64, f64); 3] =
+    [(2_000.0, 1_600.0), (2_050.0, 1_650.0), (2_100.0, 1_700.0)];
 const FEDERAL_RATES: [f64; 7] = [10.0, 12.0, 22.0, 24.0, 32.0, 35.0, 37.0];
 const FEDERAL_GAINS_RATES: [f64; 3] = [0.0, 15.0, 20.0];
 
 static FEDERAL_TABLES: LazyLock<Vec<[TaxTable; 2]>> = LazyLock::new(|| {
     FEDERAL
         .iter()
-        .map(|(year, statuses)| {
-            statuses.map(
-                |(standard_deduction, bounds, (zero_to, fifteen_to))| TaxTable {
-                    year: *year,
-                    standard_deduction,
-                    brackets: FEDERAL_RATES
-                        .iter()
-                        .enumerate()
-                        .map(|(i, rate)| TaxBracket {
-                            up_to: bounds.get(i).copied(),
-                            rate: *rate,
-                        })
-                        .collect(),
-                    capital_gains: [Some(zero_to), Some(fifteen_to), None]
-                        .into_iter()
-                        .zip(FEDERAL_GAINS_RATES)
-                        .map(|(up_to, rate)| TaxBracket { up_to, rate })
-                        .collect(),
-                },
-            )
+        .zip(FEDERAL_SENIOR)
+        .map(|((year, statuses), senior)| {
+            let mut tables =
+                statuses.map(
+                    |(standard_deduction, bounds, (zero_to, fifteen_to))| TaxTable {
+                        year: *year,
+                        standard_deduction,
+                        senior_deduction: 0.0,
+                        brackets: FEDERAL_RATES
+                            .iter()
+                            .enumerate()
+                            .map(|(i, rate)| TaxBracket {
+                                up_to: bounds.get(i).copied(),
+                                rate: *rate,
+                            })
+                            .collect(),
+                        capital_gains: [Some(zero_to), Some(fifteen_to), None]
+                            .into_iter()
+                            .zip(FEDERAL_GAINS_RATES)
+                            .map(|(up_to, rate)| TaxBracket { up_to, rate })
+                            .collect(),
+                    },
+                );
+            tables[0].senior_deduction = senior.0;
+            tables[1].senior_deduction = senior.1;
+            tables
         })
         .collect()
 });
@@ -179,8 +193,29 @@ impl TaxTable {
         &FEDERAL_TABLES[row.min(FEDERAL_TABLES.len() - 1)][column]
     }
 
+    /// The years there is a published federal table for
+    pub fn federal_years() -> Vec<u32> {
+        FEDERAL.iter().map(|(year, _)| *year).collect()
+    }
+
+    /// Taxable income (after the standard deduction) at which the bracket
+    /// taxed at `rate` percent ends, in the table's own year.  None when no
+    /// bracket has that rate or it is the last one.
+    pub fn bracket_top(&self, rate: f64) -> Option<f64> {
+        self.brackets
+            .iter()
+            .find(|bracket| (bracket.rate - rate).abs() < 1e-9)
+            .and_then(|bracket| bracket.up_to)
+    }
+
     /// Check the table makes sense; the message says what does not
     pub fn validate(&self) -> Result<(), String> {
+        if !(self.senior_deduction >= 0.0 && self.senior_deduction.is_finite()) {
+            return Err(format!(
+                "the extra deduction from 65 must not be negative (got {})",
+                self.senior_deduction
+            ));
+        }
         if !(self.standard_deduction >= 0.0 && self.standard_deduction.is_finite()) {
             return Err(format!(
                 "the standard deduction must not be negative (got {})",
@@ -240,10 +275,23 @@ fn tiered_tax(tiers: &[TaxBracket], index: f64, from: f64, amount: f64) -> f64 {
 /// The deduction comes off ordinary income first and any remainder off
 /// gains.  Gains are stacked on top of ordinary taxable income, so the lower
 /// gains tiers are used up by ordinary income first — as on the IRS worksheet.
+#[cfg(test)]
 pub fn bracket_tax(table: &TaxTable, index: f64, ordinary: f64, capital_gains: f64) -> f64 {
+    bracket_tax_for(table, index, ordinary, capital_gains, 0)
+}
+
+/// As `bracket_tax`, for a household with `seniors` people aged 65 or over,
+/// each of whom adds the table's extra deduction
+pub fn bracket_tax_for(
+    table: &TaxTable,
+    index: f64,
+    ordinary: f64,
+    capital_gains: f64,
+    seniors: u32,
+) -> f64 {
     let ordinary = ordinary.max(0_f64);
     let gains = capital_gains.max(0_f64);
-    let deduction = table.standard_deduction * index;
+    let deduction = (table.standard_deduction + table.senior_deduction * seniors as f64) * index;
     let ordinary_taxable = (ordinary - deduction).max(0_f64);
     let gains_taxable = (gains - (deduction - ordinary).max(0_f64)).max(0_f64);
 
@@ -386,6 +434,7 @@ mod tests {
         let table = TaxTable {
             year: 2030,
             standard_deduction: 10_000.0,
+            senior_deduction: 0.0,
             brackets: vec![TaxBracket {
                 up_to: None,
                 rate: 10.0,

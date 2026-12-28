@@ -25,7 +25,9 @@
       "buffer": 20000.0,
       "sweepTo": "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4",
       "coverShortfalls": true,
-      "shortfallOrder": []
+      "shortfallOrder": [],
+      "starting": 0.0,
+      "shortfallStrategy": "listed"
     },
     "spouse": {
       "yearBorn": 1987,
@@ -41,7 +43,14 @@
     },
     "monteCarlo": {
       "trials": 500,
-      "volatilityRatio": 2.0
+      "volatilityRatio": 2.0,
+      "mode": "random"
+    },
+    "payrollTax": false,
+    "stateTaxRate": 0.0,
+    "healthcare": {
+      "medicarePremiums": false,
+      "pre65Premium": 0.0
     }
   },
   "accounts": {
@@ -95,7 +104,8 @@
       "owner": "self",
       "claimAge": null,
       "fullRetirementAge": 67.0,
-      "incomeLink": null
+      "incomeLink": null,
+      "statementMode": false
     },
     "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5": {
       "type": "ssa",
@@ -113,7 +123,8 @@
       "fullRetirementAge": 67.0,
       "spouseLink": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3",
       "notes": "Estimated from Jordan's salary, claimed at 67. Linked to Alex's benefit: Jordan steps up to it as a survivor.",
-      "incomeLink": null
+      "incomeLink": null,
+      "statementMode": false
     },
     "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4": {
       "type": "retirement",
@@ -147,7 +158,8 @@
       "owner": "self",
       "contributionLimit": null,
       "catchUp": null,
-      "conversion": null
+      "conversion": null,
+      "returnGlide": null
     },
     "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5": {
       "type": "retirement",
@@ -176,7 +188,8 @@
       "owner": "self",
       "contributionLimit": null,
       "catchUp": null,
-      "conversion": null
+      "conversion": null,
+      "returnGlide": null
     },
     "f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6": {
       "type": "hsa",
@@ -319,7 +332,11 @@
       "escrowAfterPayoff": true,
       "homeValue": 420000.0,
       "homeAppreciation": "inflationBase",
-      "notes": "30-year fixed; PMI drops once balance falls below 80% LTV"
+      "notes": "30-year fixed; PMI drops once balance falls below 80% LTV",
+      "downPayment": 0.0,
+      "closingCosts": 0.0,
+      "saleYear": null,
+      "sellingCosts": 6.0
     },
     "a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3": {
       "type": "savings",
@@ -343,7 +360,9 @@
       "notes": "6-month expense cushion; small annual top-up, minimal draws modeled",
       "contributions": null,
       "earnings": null,
-      "withdrawals": null
+      "withdrawals": null,
+      "costBasis": null,
+      "returnGlide": null
     },
     "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4": {
       "type": "savings",
@@ -367,7 +386,9 @@
       "notes": "After-tax brokerage; earnings taxed as capital gains each year. Surplus cash above the buffer is swept in here.",
       "contributions": null,
       "earnings": null,
-      "withdrawals": null
+      "withdrawals": null,
+      "costBasis": null,
+      "returnGlide": null
     }
   }
 }

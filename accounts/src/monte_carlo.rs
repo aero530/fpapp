@@ -3,7 +3,8 @@
 
 use serde::Serialize;
 
-use crate::{Error, SimAccount, UserData, runner};
+use crate::inputs::MonteCarloMode;
+use crate::{Error, SimAccount, UserData, figures, runner};
 
 /// The spread of outcomes across the randomised runs
 #[derive(Debug, Default, Clone, Serialize, PartialEq)]
@@ -60,16 +61,33 @@ fn percentile(sorted: &[f64], fraction: f64) -> f64 {
 /// market shock per year, shared by every investment account (they rise and
 /// fall together), scaled by each account's expected return — see
 /// `Settings::investment_return`.
+///
+/// In history mode there is one run for each year of market history on
+/// file: the run starts at that year and follows the years after it (going
+/// round to the start when it reaches the end).  Each year's return is
+/// turned into a shock by how far it was from the average of the history,
+/// so an account still earns its own expected return on average.
 pub fn run_monte_carlo(data: &UserData<SimAccount>, seed: u64) -> Result<MonteCarloResult, Error> {
-    let trials = data.settings.monte_carlo.trials.clamp(1, 10_000);
+    let history = (data.settings.monte_carlo.mode == MonteCarloMode::History).then(history_shocks);
+    let trials = match &history {
+        Some(history) => history.len() as u32,
+        None => data.settings.monte_carlo.trials.clamp(1, 10_000),
+    };
     let years: Vec<u32> = (data.settings.year_start()..=data.settings.year_end()).collect();
     let mut rng = Rng::new(seed);
     let mut by_year: Vec<Vec<f64>> = vec![Vec::with_capacity(trials as usize); years.len()];
     let mut successes = 0_u32;
 
-    for _ in 0..trials {
+    for trial_index in 0..trials as usize {
         let mut trial = data.clone();
-        trial.settings.return_shocks = years.iter().map(|year| (*year, rng.normal())).collect();
+        trial.settings.return_shocks = match &history {
+            Some(history) => years
+                .iter()
+                .enumerate()
+                .map(|(offset, year)| (*year, history[(trial_index + offset) % history.len()]))
+                .collect(),
+            None => years.iter().map(|year| (*year, rng.normal())).collect(),
+        };
         // quiet: the plan-level warnings were already reported by the
         // ordinary projection and must not repeat for every trial
         let (_, totals) = runner::run_with(trial, true)?;
@@ -77,7 +95,8 @@ pub fn run_monte_carlo(data: &UserData<SimAccount>, seed: u64) -> Result<MonteCa
         for (index, year) in years.iter().enumerate() {
             let liquid = totals.net.get(*year).unwrap_or_default()
                 + totals.saving.get(*year).unwrap_or_default();
-            funded &= liquid >= -0.5;
+            // the same test Plan Health applies: cash never goes negative
+            funded &= totals.net.get(*year).unwrap_or_default() >= -0.5;
             by_year[index].push(liquid);
         }
         successes += funded as u32;
@@ -98,9 +117,37 @@ pub fn run_monte_carlo(data: &UserData<SimAccount>, seed: u64) -> Result<MonteCa
     Ok(result)
 }
 
+/// Market history as shocks: each year's return as a number of standard
+/// deviations from the average of all of them
+fn history_shocks() -> Vec<f64> {
+    let returns = figures::MARKET_HISTORY;
+    let count = returns.len() as f64;
+    let mean = returns.iter().sum::<f64>() / count;
+    let deviation = (returns.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / count).sqrt();
+    returns.iter().map(|r| (r - mean) / deviation).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_replay_runs_once_from_each_year_on_file() {
+        let shocks = history_shocks();
+        let mean = shocks.iter().sum::<f64>() / shocks.len() as f64;
+        assert!(mean.abs() < 1e-9);
+        // 2008 was far below average, 1995 far above
+        assert!(shocks[2008 - 1970] < -2.0);
+        assert!(shocks[1995 - 1970] > 1.0);
+
+        let mut data = plan(6.0, 30000.0);
+        data.settings.monte_carlo.mode = MonteCarloMode::History;
+        let result = run_monte_carlo(&data, 1).unwrap();
+        assert_eq!(result.trials as usize, figures::MARKET_HISTORY.len());
+        // no randomness: the seed does not matter
+        assert_eq!(result, run_monte_carlo(&data, 2).unwrap());
+        assert!(result.p10.last() < result.p90.last());
+    }
 
     #[test]
     fn normal_draws_are_standard() {

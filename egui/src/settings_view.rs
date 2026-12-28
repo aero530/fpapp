@@ -34,6 +34,16 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
         list
     };
     let savings_accounts = accounts_of("savings");
+    // surplus cash has already been taxed, so it cannot be swept into an
+    // account whose withdrawals are taxed again
+    let sweep_accounts: Vec<(String, String)> = savings_accounts
+        .iter()
+        .filter(|(uuid, _)| {
+            app.data["accounts"][uuid]["taxStatus"].as_str()
+                != Some("contribute_pretax_taxed_when_used")
+        })
+        .cloned()
+        .collect();
     let mut drawable_accounts = savings_accounts.clone();
     drawable_accounts.extend(accounts_of("retirement"));
 
@@ -85,7 +95,7 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
             ui.label("Inflation Rate (%):")
                 .on_hover_text("Expected yearly inflation rate — used when account inputs reference inflationBase");
             let mut v = settings["inflationBase"].as_f64().unwrap_or(3.0);
-            if ui.add(egui::DragValue::new(&mut v).speed(0.05).range(0.0..=20.0).clamp_existing_to_range(false)).changed() {
+            if ui.add(egui::DragValue::new(&mut v).speed(0.05).range(-10.0..=20.0).clamp_existing_to_range(false)).changed() {
                 settings["inflationBase"] = json!(v);
                 changed = true;
             }
@@ -161,7 +171,7 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
     ui.add_space(12.0);
     ui.separator();
     ui.strong("Cash");
-    changed |= cash_rules(ui, settings, &savings_accounts, &drawable_accounts);
+    changed |= cash_rules(ui, settings, &sweep_accounts, &drawable_accounts);
 
     ui.add_space(12.0);
     ui.separator();
@@ -170,8 +180,15 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
 
     ui.add_space(12.0);
     ui.separator();
+    ui.strong("Health Insurance");
+    changed |= healthcare_rules(ui, settings);
+
+    ui.add_space(12.0);
+    ui.separator();
     ui.strong("Spouse / Partner");
+    let had_spouse = settings["spouse"].is_object();
     changed |= spouse(ui, settings);
+    let spouse_removed = had_spouse && !settings["spouse"].is_object();
 
     ui.add_space(12.0);
     ui.separator();
@@ -180,6 +197,17 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
 
     if changed {
         app.dirty = true;
+    }
+    if spouse_removed {
+        // nobody is left for the spouse's accounts and year keywords to refer to
+        if let Some(accounts) = app.data["accounts"].as_object_mut() {
+            for account in accounts.values_mut() {
+                if account["owner"].as_str() == Some("spouse") {
+                    account["owner"] = json!("self");
+                }
+                crate::forms::retarget_owner_years(account, false);
+            }
+        }
     }
 
     // Derived info (saturating: existing files may hold out-of-range values)
@@ -208,6 +236,18 @@ pub fn show(app: &mut FpApp, ui: &mut egui::Ui) {
 const TAX_MODE_OPTIONS: &[(&str, &str)] = &[
     ("flat", "Flat rates (above)"),
     ("brackets", "Federal brackets"),
+];
+
+const SHORTFALL_STRATEGY_OPTIONS: &[(&str, &str)] = &[
+    ("listed", "My own order (below)"),
+    ("taxable_first", "After-tax first, then pre-tax, then Roth"),
+    ("pretax_first", "Pre-tax first, then after-tax, then Roth"),
+    ("proportional", "In proportion to balances"),
+];
+
+const MONTE_CARLO_MODE_OPTIONS: &[(&str, &str)] = &[
+    ("random", "Random years"),
+    ("history", "Replay market history"),
 ];
 
 const FILING_STATUS_OPTIONS: &[(&str, &str)] = &[
@@ -278,10 +318,87 @@ fn tax_rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
                 changed = true;
             }
             ui.end_row();
+
+            ui.label("State Income Tax (%):").on_hover_text(
+                "A flat rate on taxable income and gains, on top of the federal tax in either mode. Use your effective state rate (what you pay divided by your taxable income); 0 for a state without income tax. Social Security benefits are left out, as most states do.",
+            );
+            let mut rate = settings["stateTaxRate"].as_f64().unwrap_or(0.0);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut rate)
+                        .speed(0.05)
+                        .range(0.0..=100.0)
+                        .clamp_existing_to_range(false),
+                )
+                .changed()
+            {
+                settings["stateTaxRate"] = json!(rate);
+                changed = true;
+            }
+            ui.end_row();
+
+            ui.label("");
+            let mut payroll = settings["payrollTax"].as_bool().unwrap_or(false);
+            if ui
+                .checkbox(&mut payroll, "Payroll tax on wages")
+                .on_hover_text(
+                    "Take Social Security (6.2% up to the taxable maximum) and Medicare (1.45%, plus 0.9% above $200,000) tax off each person's pay from Income accounts. Leave off if the pay entered is already after these.",
+                )
+                .changed()
+            {
+                settings["payrollTax"] = json!(payroll);
+                changed = true;
+            }
+            ui.end_row();
         });
     if settings["taxMode"].as_str() == Some("brackets") {
+        if settings["filingStatus"].as_str() == Some("married_joint")
+            && settings["spouse"].is_object()
+            && !settings["taxTable"].is_object()
+        {
+            ui.weak(
+                "From the year after the first death the survivor is taxed with the single figures.",
+            );
+        }
         changed |= tax_table(ui, settings);
     }
+    changed
+}
+
+/// Health insurance premiums the plan adds itself.
+fn healthcare_rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    if !settings["healthcare"].is_object() {
+        settings["healthcare"] = json!({ "medicarePremiums": false, "pre65Premium": 0.0 });
+    }
+    let healthcare = &mut settings["healthcare"];
+    let mut medicare = healthcare["medicarePremiums"].as_bool().unwrap_or(false);
+    if ui
+        .checkbox(&mut medicare, "Medicare premiums from 65")
+        .on_hover_text(
+            "Add Medicare Part B and Part D premiums for each person from 65 as a healthcare expense (so an HSA pays them first). Higher incomes pay the income-related surcharge, based on taxable income two years earlier. Figures are for 2025 and move with inflation; see Built-in Figures.",
+        )
+        .changed()
+    {
+        healthcare["medicarePremiums"] = json!(medicare);
+        changed = true;
+    }
+    egui::Grid::new("healthcare_grid")
+        .num_columns(2)
+        .spacing([12.0, 5.0])
+        .min_col_width(200.0)
+        .show(ui, |ui| {
+            changed |= widgets::f64_field(
+                ui,
+                "Insurance Before 65 ($/yr each):",
+                healthcare,
+                "pre65Premium",
+                100.0,
+                "Yearly cost of private health insurance for each person who has retired but is not yet 65, in today's dollars. Charged from their retirement year until Medicare starts. 0 for none.",
+            );
+            ui.end_row();
+        });
+    ui.weak("Do not also enter these as Expense accounts, or they are counted twice.");
     changed
 }
 
@@ -355,6 +472,15 @@ fn tax_table(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
                 "standardDeduction",
                 100.0,
                 "Income up to this amount is not taxed",
+            );
+            ui.end_row();
+            changed |= widgets::f64_field(
+                ui,
+                "Extra Deduction From 65 ($):",
+                &mut table,
+                "seniorDeduction",
+                50.0,
+                "Added to the standard deduction for each person in the household aged 65 or over",
             );
             ui.end_row();
         });
@@ -648,6 +774,20 @@ fn rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
             }
 
             let monte_carlo = &mut settings["monteCarlo"];
+            if monte_carlo["mode"].is_null() {
+                monte_carlo["mode"] = json!("random");
+            }
+            changed |= widgets::combo_field(
+                ui,
+                "Monte Carlo Years:",
+                monte_carlo,
+                "mode",
+                MONTE_CARLO_MODE_OPTIONS,
+                "settings_mc_mode",
+                "Random years — every year's market result is drawn independently\n\
+                 Replay market history — one run starting in each year of stock-market history from 1970, following the years after it in order, so crashes, recoveries and long booms arrive as they really did. The number of runs is then the number of years on file.",
+            );
+            ui.end_row();
             changed |= widgets::u32_field(
                 ui,
                 "Monte Carlo Runs:",
@@ -691,6 +831,15 @@ fn cash_rules(
         .spacing([12.0, 5.0])
         .min_col_width(200.0)
         .show(ui, |ui| {
+            changed |= widgets::f64_field(
+                ui,
+                "Cash Today ($):",
+                cash,
+                "starting",
+                500.0,
+                "What you hold in cash (checking, wallet) as the plan starts. Money in a savings account belongs on that account instead.",
+            );
+            ui.end_row();
             changed |= widgets::f64_field(
                 ui,
                 "Cash Buffer ($):",
@@ -742,12 +891,35 @@ fn cash_rules(
                 changed = true;
             }
             ui.end_row();
+
+            if cover {
+                if cash["shortfallStrategy"].is_null() {
+                    cash["shortfallStrategy"] = json!("listed");
+                }
+                changed |= widgets::combo_field(
+                    ui,
+                    "Take The Money From:",
+                    cash,
+                    "shortfallStrategy",
+                    SHORTFALL_STRATEGY_OPTIONS,
+                    "cash_shortfall_strategy",
+                    "Which accounts a shortfall is covered from first:\n\
+                     My own order — the list below\n\
+                     After-tax first — after-tax savings, then pre-tax (Traditional) accounts, then Roth accounts: the usual rule of thumb\n\
+                     Pre-tax first — pre-tax accounts, then after-tax savings, then Roth: uses up low tax brackets early\n\
+                     In proportion — every account gives its share by balance",
+                );
+                ui.end_row();
+            }
         });
 
-    if cash["coverShortfalls"].as_bool().unwrap_or(false) && !drawable_accounts.is_empty() {
+    let listed = cash["shortfallStrategy"].as_str().unwrap_or("listed") == "listed";
+    if cash["coverShortfalls"].as_bool().unwrap_or(false) && !drawable_accounts.is_empty() && listed
+    {
         // The configured order, or the default when none is set.  Accounts
-        // missing from a configured order are never drawn on.
-        let configured: Vec<String> = cash["shortfallOrder"]
+        // added since the order was set follow it, in the default order (the
+        // engine does the same).
+        let mut configured: Vec<String> = cash["shortfallOrder"]
             .as_array()
             .map(|ids| {
                 ids.iter()
@@ -758,6 +930,13 @@ fn cash_rules(
             })
             .unwrap_or_default();
         let is_default = configured.is_empty();
+        if !is_default {
+            for (uuid, _) in drawable_accounts {
+                if !configured.contains(uuid) {
+                    configured.push(uuid.clone());
+                }
+            }
+        }
         let mut order: Vec<String> = if is_default {
             drawable_accounts
                 .iter()

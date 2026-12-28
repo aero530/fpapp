@@ -3,7 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::ssa_estimate::{IndexedYear, primary_insurance, wage_index};
+use crate::ssa_estimate::{IndexedYear, career_profile, primary_insurance, wage_index};
+
+/// Years of covered work needed to qualify for a retirement benefit (40
+/// credits at up to four a year)
+const YEARS_TO_QUALIFY: usize = 10;
 
 /// Where a Social Security account's benefit comes from
 #[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
@@ -136,6 +140,11 @@ pub struct Ssa {
     /// benefit.  None means every income account with the same owner.
     #[serde(default)]
     earnings_accounts: Option<Vec<String>>,
+    /// Work the estimate out the way the Social Security statement does:
+    /// pay stays at its latest level until the benefit starts and average
+    /// wages do not grow, which gives the figure in today's dollars.
+    #[serde(default)]
+    statement_mode: bool,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -270,15 +279,24 @@ impl Ssa {
                     .saturating_sub(settings.year_born_of(self.owner))
                     .clamp(rules::SSA_EARLIEST_CLAIM_AGE, 70);
                 let factor = rules::spousal_factor(claim_age as f64, self.full_retirement_age);
-                benefit = benefit.max(0.5 * spouse.full_benefit * factor * growth);
+                // The spousal benefit is paid on top of the owner's own: the
+                // amount by which half the spouse's full benefit exceeds the
+                // owner's own full benefit, reduced for an early claim.
+                let own_full = self.full_benefit() * Self::growth(cola, year, settings);
+                let excess = (0.5 * spouse.full_benefit * growth - own_full).max(0_f64);
+                benefit += excess * factor;
             }
         }
 
         if let Some(wages) = linked_income
             && (settings.age_of(self.owner, year) as f64) < self.full_retirement_age
         {
+            // the limit rises with average wages
             let limit = rules::SSA_EARNINGS_TEST_LIMIT_2025
-                * settings.index_from(rules::SSA_EARNINGS_TEST_BASE_YEAR, year);
+                * f64::powf(
+                    1_f64 + settings.wage_growth(),
+                    year as f64 - rules::SSA_EARNINGS_TEST_BASE_YEAR as f64,
+                );
             benefit = (benefit - (wages - limit).max(0_f64) / 2_f64).max(0_f64);
         }
 
@@ -387,7 +405,11 @@ impl Account for Ssa {
             return;
         };
         let year_born = settings.year_born_of(self.owner);
-        let growth = settings.wage_growth();
+        let growth = if self.statement_mode {
+            0_f64
+        } else {
+            settings.wage_growth()
+        };
         let first = year_born + self.work_start_age;
         // earnings count up to the year before the benefit starts
         let last = window.start.saturating_sub(1);
@@ -407,6 +429,19 @@ impl Account for Ssa {
                     .last()
             });
 
+        // The statement assumes pay carries on at the latest level on record
+        // (or this year's, when nothing is recorded)
+        let level_pay = if self.statement_mode {
+            self.earnings
+                .iter()
+                .filter(|(year, pay)| *year < settings.year_start() && *pay > 0_f64)
+                .last()
+                .or(anchor)
+                .map(|(_, pay)| pay)
+        } else {
+            None
+        };
+
         let mut record: BTreeMap<u32, f64> = BTreeMap::new();
         let mut sources: BTreeMap<u32, EarningsSource> = BTreeMap::new();
         let mut estimate = SsaEstimate::default();
@@ -416,14 +451,23 @@ impl Account for Ssa {
                 (EarningsSource::Recorded, recorded)
             } else if let Some(pay) = plan.get(&year) {
                 estimate.plan_years += 1;
-                (EarningsSource::Plan, *pay)
+                match level_pay {
+                    Some(level) if *pay > 0_f64 && year >= settings.year_start() => {
+                        (EarningsSource::Plan, level)
+                    }
+                    _ => (EarningsSource::Plan, *pay),
+                }
             } else if year < settings.year_start()
                 && let Some((anchor_year, anchor_pay)) = anchor
             {
                 estimate.assumed_years += 1;
+                // the same share of the average wage as in the anchor year,
+                // shaped by how pay typically changes with age
+                let shape = career_profile(year.saturating_sub(year_born))
+                    / career_profile(anchor_year.saturating_sub(year_born));
                 (
                     EarningsSource::Assumed,
-                    anchor_pay * wage_index(year, growth) / wage_index(anchor_year, growth),
+                    anchor_pay * shape * wage_index(year, growth) / wage_index(anchor_year, growth),
                 )
             } else {
                 continue;
@@ -432,7 +476,18 @@ impl Account for Ssa {
             sources.insert(year, source);
         }
 
-        let insurance = primary_insurance(year_born, &record, growth);
+        let mut insurance = primary_insurance(year_born, &record, growth);
+        // Ten years of covered work are needed to qualify at all
+        let worked = record.values().filter(|pay| **pay > 0_f64).count();
+        if worked > 0 && worked < YEARS_TO_QUALIFY {
+            log::warn!(
+                "Social Security account '{}': only {} years of earnings are counted, fewer than the {} needed to qualify for a retirement benefit — no benefit is paid. Add earlier years to the earnings record if there were any.",
+                self.name,
+                worked,
+                YEARS_TO_QUALIFY
+            );
+            insurance.monthly = 0_f64;
+        }
         // The formula gives the benefit in the dollars of the year the owner
         // turns 62, with cost-of-living adjustments from then on.  Benefits
         // here grow by the adjustment from year_start, so restate it in
@@ -450,6 +505,12 @@ impl Account for Ssa {
         } else {
             estimate.annual_benefit_today
         };
+        if self.statement_mode && years < 0_f64 {
+            // with no wage growth the formula's answer is already in
+            // today's dollars
+            estimate.annual_benefit_today = insurance.monthly * 12_f64;
+            estimate.annual_benefit_real = estimate.annual_benefit_today;
+        }
         estimate.monthly_at_62 = insurance.monthly;
         estimate.aime = insurance.aime;
         estimate.eligibility_year = insurance.eligibility_year;
@@ -546,6 +607,7 @@ mod tests {
             spouse_link: None,
             income_link: None,
             earnings_accounts: None,
+            statement_mode: false,
             notes: None,
             analysis: SingleTable::default(),
             dates: Dates::default(),
@@ -688,6 +750,33 @@ mod tests {
         assert!(
             estimate.annual_benefit_today <= plain.ssa_estimate().unwrap().annual_benefit_today
         );
+    }
+
+    #[test]
+    fn statement_mode_holds_pay_level_and_answers_in_todays_dollars() {
+        let mut settings = test_settings_values();
+        settings.year_start = 2025;
+        let (mut account, _) = estimating(0.0);
+        account.statement_mode = true;
+        account.earnings = Table((2002..=2024).map(|year| (year, 50000.0)).collect());
+        // the plan has pay rising 5% a year; the statement ignores the rises
+        let plan: BTreeMap<u32, f64> = (2025..=2079)
+            .map(|year| (year, 60000.0 * f64::powi(1.05, year as i32 - 2025)))
+            .collect();
+        account.init(None, &settings).unwrap();
+        account.set_earnings_record(plan, &settings);
+        let estimate = account.ssa_estimate().unwrap();
+
+        let level: BTreeMap<u32, f64> = (2002..=2046).map(|year| (year, 50000.0)).collect();
+        let insurance = primary_insurance(1980, &level, 0.0);
+        assert_approx_eq!(
+            f64,
+            estimate.annual_benefit_real,
+            insurance.monthly * 12.0,
+            epsilon = 1e-6
+        );
+        assert_eq!(estimate.annual_benefit_real, estimate.annual_benefit_today);
+        assert_eq!((estimate.recorded_years, estimate.plan_years), (23, 22));
     }
 
     #[test]
@@ -927,11 +1016,16 @@ mod tests {
     #[test]
     fn spousal_benefit_is_reduced_for_an_early_claim_and_never_cuts_own() {
         let settings = test_settings_values();
-        // claimed at 62: 65% of the 15000 spousal benefit beats 70% of 10000
+        // claimed at 62: 70% of the owner's own 10000, plus 65% of the 5000
+        // by which the 15000 spousal benefit exceeds it
         let mut early = claimed_at(62);
         early.init(None, &settings).unwrap();
         early.set_spouse_ssa(spouse_summary(2040, 2070));
-        assert_approx_eq!(f64, benefit_in(&mut early, 2042, &settings, None), 9750.0);
+        assert_approx_eq!(
+            f64,
+            benefit_in(&mut early, 2042, &settings, None),
+            7000.0 + 3250.0
+        );
 
         // a larger own benefit is kept
         let mut high = claimed_at(67);
@@ -976,7 +1070,9 @@ mod tests {
         let settings = test_settings_values();
         let mut account = claimed_at(62);
         account.init(None, &settings).unwrap();
-        let limit = rules::SSA_EARNINGS_TEST_LIMIT_2025 * settings.index_from(2025, 2042);
+        // the limit rises with wages: inflation plus real wage growth
+        let limit = rules::SSA_EARNINGS_TEST_LIMIT_2025
+            * f64::powi(1.0 + settings.wage_growth(), 2042 - 2025);
         // under the limit: paid in full
         assert_approx_eq!(
             f64,

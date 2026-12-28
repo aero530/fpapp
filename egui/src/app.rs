@@ -11,6 +11,9 @@ use crate::platform::{FileEvent, FileIo};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Page {
     Dashboard,
+    CashFlow,
+    Checks,
+    Figures,
     Settings,
     Account(String),
 }
@@ -29,6 +32,9 @@ pub struct Comparison {
     /// File name of the compared plan
     pub name: String,
     pub totals: YearlyTotals,
+    /// The compared plan's own settings: its start year and inflation are
+    /// what take inflation out of its figures
+    pub settings: Value,
 }
 
 pub struct FpApp {
@@ -61,7 +67,13 @@ pub struct FpApp {
     pub comparison: Option<Comparison>,
     /// Show dashboard amounts with inflation taken out.
     pub real_dollars: bool,
+    /// Why the last analysis failed, if it did
     pub error: Option<String>,
+    /// Why the last file operation failed, if it did.  Kept apart from the
+    /// analysis error so neither wipes the other.
+    pub file_error: Option<String>,
+    /// Whether the browser has been told there are unsaved edits
+    unsaved_reported: bool,
     /// Confirmation of the last file operation, shown in the sidebar when there
     /// is no error to show instead.
     pub status: Option<String>,
@@ -74,7 +86,33 @@ pub struct FpApp {
     warning_buffer: WarningBuffer,
     /// Pending and completed file dialogs / reads / writes.
     pub file_io: FileIo,
+    /// The year the Cash Flow page is showing
+    pub cashflow_year: u32,
+    /// Answers from the last goal-seek run; dropped when the plan changes
+    pub goal_answers: Option<crate::whatif::GoalAnswers>,
+    /// Results of the plan's scenarios, re-run with every analysis
+    pub scenarios: Vec<crate::whatif::ScenarioResult>,
+    /// The last claiming-age comparison and the account it was for
+    pub claim_rows: Option<(String, Vec<crate::whatif::ClaimRow>)>,
+    /// Text pasted into the Social Security statement import box
+    pub statement_text: String,
+    /// Earlier states of the plan, most recent last
+    undo: Vec<Value>,
+    /// States undone, most recently undone last
+    redo: Vec<Value>,
+    /// The plan as of the last settled edit: what the next edit undoes to
+    snapshot: Value,
+    /// The pending re-simulation was caused by Undo or Redo, not an edit
+    history_step: bool,
+    /// egui time of the last autosave
+    last_autosave: f64,
 }
+
+/// How many steps back Undo can go
+const UNDO_DEPTH: usize = 100;
+
+/// Seconds between copies of an unsaved plan written beside its file
+const AUTOSAVE_SECS: f64 = 120.0;
 
 /// How long an edit must sit idle before the simulation re-runs.  Keeps a
 /// slider drag or fast typing from re-running the full analysis every frame.
@@ -100,12 +138,102 @@ impl FpApp {
             comparison: None,
             real_dollars: false,
             error: None,
+            file_error: None,
+            unsaved_reported: false,
             status: None,
             warnings: Vec::new(),
             confirm_delete: None,
             warning_buffer,
             file_io: FileIo::new(cc.egui_ctx.clone()),
+            cashflow_year: 0,
+            goal_answers: None,
+            scenarios: Vec::new(),
+            claim_rows: None,
+            statement_text: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            snapshot: Value::Null,
+            history_step: false,
+            last_autosave: 0.0,
         }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    /// Go back to the plan as it was before the last edit
+    pub fn undo(&mut self) {
+        if let Some(previous) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.data, previous));
+            self.after_history_step();
+        }
+    }
+    /// Put back the edit Undo last took away
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.data, next));
+            self.after_history_step();
+        }
+    }
+    fn after_history_step(&mut self) {
+        self.history_step = true;
+        self.dirty = true;
+        // the account being looked at may not exist in this state
+        if let Page::Account(uuid) = &self.selected
+            && !self.data["accounts"][uuid.as_str()].is_object()
+        {
+            self.selected = Page::Dashboard;
+        }
+    }
+    /// Keep the undo history in step with an edit that has just settled
+    fn record_history(&mut self) {
+        if self.loading || self.snapshot.is_null() {
+            // a different plan: its history starts here
+            self.undo.clear();
+            self.redo.clear();
+        } else if !self.history_step && self.snapshot != self.data {
+            self.undo.push(std::mem::take(&mut self.snapshot));
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        self.history_step = false;
+        self.snapshot = self.data.clone();
+    }
+
+    /// Search for the answers to the goal-seek questions
+    pub fn run_goal_seek(&mut self) {
+        self.goal_answers = Some(crate::whatif::goal_seek(&self.data));
+        // the trial runs repeat warnings the projection already gave
+        self.warning_buffer.clear();
+    }
+
+    /// Compare claiming ages for one Social Security account
+    pub fn run_claiming_comparison(&mut self, uuid: &str) {
+        match crate::whatif::claiming_comparison(&self.data, uuid) {
+            Ok(rows) => self.claim_rows = Some((uuid.to_string(), rows)),
+            Err(e) => {
+                self.claim_rows = None;
+                self.error = Some(e);
+            }
+        }
+        self.warning_buffer.clear();
+    }
+
+    /// Offer the printable report as a web page, named after the plan.
+    pub fn export_report(&mut self) {
+        let Some(totals) = &self.yearly_totals else {
+            return;
+        };
+        let plan_name = self.suggested_file_name();
+        let stem = plan_name.strip_suffix(".json").unwrap_or(&plan_name);
+        let html =
+            crate::report::build(stem, &self.data, totals, &self.warnings, self.real_dollars);
+        self.file_io.export(&format!("{}_report.html", stem), html);
     }
 
     /// A plan was just loaded or created: the re-simulation it triggers is
@@ -127,7 +255,7 @@ impl FpApp {
         while let Some(event) = self.file_io.next_event() {
             match event {
                 FileEvent::Opened { path, name, text } => {
-                    match serde_json::from_str::<Value>(&text) {
+                    match parse_plan(&text) {
                         Ok(data) => {
                             self.mark_loaded();
                             self.data = data;
@@ -135,11 +263,28 @@ impl FpApp {
                             self.file_name = Some(name);
                             self.selected = Page::Dashboard;
                             self.error = None;
+                            self.file_error = None;
                             self.status = None;
+                            // results for the plan that was open say nothing
+                            // about this one
+                            self.comparison = None;
                             self.dirty = true;
+                            // only now is this the file "Save" writes back to
+                            self.file_io.accept_opened();
+                            // edits from a session that ended without saving
+                            if let Some(copy) = self
+                                .file_path
+                                .as_deref()
+                                .and_then(crate::platform::newer_autosave)
+                            {
+                                self.status = Some(format!(
+                                    "Unsaved edits from an earlier session were kept in {} beside this file. Open that file to recover them.",
+                                    copy
+                                ));
+                            }
                         }
                         Err(e) => {
-                            self.error = Some(format!("Failed to parse file: {}", e));
+                            self.file_error = Some(format!("Could not open {}: {}", name, e));
                         }
                     }
                 }
@@ -148,33 +293,41 @@ impl FpApp {
                         self.file_path = path;
                     }
                     self.modified = false;
+                    if let Some(path) = &self.file_path {
+                        crate::platform::clear_autosave(path);
+                    }
                     self.status = Some(format!("Saved {}", name));
                     self.file_name = Some(name);
-                    self.error = None;
+                    self.file_error = None;
                 }
                 FileEvent::ComparisonOpened { name, text } => {
-                    let totals = serde_json::from_str::<Value>(&text)
-                        .map_err(|e| format!("Failed to parse file: {}", e))
-                        .and_then(|data| crate::analyze::run_analysis(&data));
+                    let totals = parse_plan(&text).and_then(|data| {
+                        crate::analyze::run_analysis(&data).map(|(_, totals)| (data, totals))
+                    });
                     // the compared plan's own warnings are not about this plan
                     self.warning_buffer.clear();
                     match totals {
-                        Ok((_, totals)) => {
+                        Ok((data, totals)) => {
                             self.status = Some(format!("Comparing with {}", name));
-                            self.comparison = Some(Comparison { name, totals });
-                            self.error = None;
+                            self.comparison = Some(Comparison {
+                                name,
+                                totals,
+                                settings: data["settings"].clone(),
+                            });
+                            self.file_error = None;
                         }
                         Err(e) => {
-                            self.error = Some(format!("Could not compare with {}: {}", name, e));
+                            self.file_error =
+                                Some(format!("Could not compare with {}: {}", name, e));
                         }
                     }
                 }
                 FileEvent::Exported { name } => {
                     self.status = Some(format!("Exported {}", name));
-                    self.error = None;
+                    self.file_error = None;
                 }
                 FileEvent::Failed(message) => {
-                    self.error = Some(message);
+                    self.file_error = Some(message);
                 }
             }
         }
@@ -204,8 +357,18 @@ impl FpApp {
         };
         let plan_name = self.suggested_file_name();
         let stem = plan_name.strip_suffix(".json").unwrap_or(&plan_name);
+        // the file matches what the charts show, and its name says which
+        let (suffix, text) = if self.real_dollars {
+            let deflator = crate::dashboard::Deflator::new(&self.data["settings"], true);
+            (
+                "_todays_dollars",
+                totals.to_csv_with(|year, value| deflator.apply(year, value)),
+            )
+        } else {
+            ("", totals.to_csv())
+        };
         self.file_io
-            .export(&format!("{}.csv", stem), totals.to_csv());
+            .export(&format!("{}{}.csv", stem, suffix), text);
     }
 
     pub fn run_analysis(&mut self) {
@@ -215,6 +378,8 @@ impl FpApp {
         self.warning_buffer.clear();
         // the plan changed, so the last variable-return analysis is stale
         self.monte_carlo = None;
+        self.goal_answers = None;
+        self.claim_rows = None;
         match crate::analyze::run_analysis(&self.data) {
             Ok((plot_data, totals)) => {
                 self.plot_data = plot_data;
@@ -228,7 +393,43 @@ impl FpApp {
             }
         }
         self.warnings = self.warning_buffer.take();
+        // each scenario is the plan again with its changes; their warnings
+        // are about those copies, not the plan
+        self.scenarios = crate::whatif::run_scenarios(&self.data);
+        self.warning_buffer.clear();
     }
+}
+
+/// Read a plan file's text.  Anything that is not a plan is turned away
+/// here: the rest of the app indexes into `settings` and each account, and
+/// would otherwise panic on (or write itself into) some other JSON file.
+pub fn parse_plan(text: &str) -> Result<Value, String> {
+    // editors on Windows often put a byte-order mark first
+    let text = text.trim_start_matches('\u{feff}');
+    let mut data: Value =
+        serde_json::from_str(text).map_err(|e| format!("it is not valid JSON ({})", e))?;
+    if !data.is_object() || !data["settings"].is_object() {
+        return Err(String::from("it is not a plan file (it has no settings)"));
+    }
+    match data.get("accounts") {
+        Some(accounts) if accounts.is_object() => {
+            if accounts
+                .as_object()
+                .is_some_and(|map| map.values().any(|account| !account.is_object()))
+            {
+                return Err(String::from(
+                    "it is not a plan file (an account is malformed)",
+                ));
+            }
+        }
+        Some(Value::Null) | None => data["accounts"] = serde_json::json!({}),
+        Some(_) => {
+            return Err(String::from(
+                "it is not a plan file (its accounts are malformed)",
+            ));
+        }
+    }
+    Ok(data)
 }
 
 impl eframe::App for FpApp {
@@ -238,12 +439,33 @@ impl eframe::App for FpApp {
         // is done with them.
         self.apply_file_events();
 
+        // Undo / redo, unless a text box has the keyboard (it has its own)
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (undo, redo) = ui.ctx().input_mut(|input| {
+                let redo = input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                (
+                    input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                    redo,
+                )
+            });
+            if redo {
+                self.redo();
+            } else if undo {
+                self.undo();
+            }
+        }
+
         // Debounced analysis: run once the edit has settled and no drag is in
         // progress, rather than on every frame of a slider drag (each run
         // clones + reparses the whole data blob and re-simulates every year).
         if self.dirty {
-            // anything that needs re-simulating, other than a load, is an edit
-            if !self.loading {
+            // anything that needs re-simulating, other than a load, is an
+            // edit.  Flagged once, when the edit arrives: flagging it on every
+            // waiting frame would undo a save made in the meantime.
+            if !self.loading && self.dirty_since.is_none() {
                 self.modified = true;
             }
             let now = ui.ctx().input(|i| i.time);
@@ -254,6 +476,7 @@ impl eframe::App for FpApp {
             let first_run = self.yearly_totals.is_none() && self.error.is_none();
             if first_run || (!dragging && now - since >= ANALYSIS_DEBOUNCE_SECS) {
                 if !self.data.is_null() {
+                    self.record_history();
                     self.run_analysis();
                 }
                 self.dirty = false;
@@ -269,8 +492,32 @@ impl eframe::App for FpApp {
             self.dirty_since = None;
         }
 
-        // Closing the window with unsaved edits asks first (desktop only: a
-        // browser tab gives the page no chance to ask)
+        // Keep a copy of unsaved edits beside the plan's file, so a crash or
+        // power cut does not lose them.  The file itself is only written by Save.
+        if self.modified
+            && let Some(path) = &self.file_path
+        {
+            let now = ui.ctx().input(|i| i.time);
+            if now - self.last_autosave >= AUTOSAVE_SECS {
+                self.last_autosave = now;
+                if let Ok(json) =
+                    serde_json::to_string_pretty(&crate::analyze::with_defaults(&self.data))
+                {
+                    let _ = crate::platform::autosave(path, &json);
+                }
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(30));
+        }
+
+        // The browser asks before leaving the page while this is set
+        if self.modified != self.unsaved_reported {
+            self.file_io.set_unsaved(self.modified);
+            self.unsaved_reported = self.modified;
+        }
+
+        // Closing the window with unsaved edits asks first (the browser
+        // build relies on the page-leave warning above instead)
         if ui.ctx().input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close
         {
             ui.ctx()
@@ -378,8 +625,13 @@ impl eframe::App for FpApp {
                         if acct["spouseLink"].as_str() == Some(pending_uuid.as_str()) {
                             acct["spouseLink"] = Value::Null;
                         }
-                        // a Social Security estimate no longer counts it
-                        if let Some(counted) = acct["earningsAccounts"].as_array_mut() {
+                        // a Social Security estimate no longer counts it.
+                        // (`get_mut`, not indexing: indexing a missing key
+                        // on a mutable value would insert a null.)
+                        if let Some(counted) = acct
+                            .get_mut("earningsAccounts")
+                            .and_then(Value::as_array_mut)
+                        {
                             counted.retain(|uuid| uuid.as_str() != Some(pending_uuid.as_str()));
                         }
                         // a conversion into the deleted account has nowhere to go
@@ -388,19 +640,28 @@ impl eframe::App for FpApp {
                         }
                     }
                     // the cash rules may name the deleted account too
-                    let cash = &mut self.data["settings"]["cash"];
-                    if cash["sweepTo"].as_str() == Some(pending_uuid.as_str()) {
-                        cash["sweepTo"] = Value::Null;
-                    }
-                    if let Some(order) = cash["shortfallOrder"].as_array_mut() {
-                        order.retain(|id| id.as_str() != Some(pending_uuid.as_str()));
+                    if let Some(cash) = self
+                        .data
+                        .get_mut("settings")
+                        .and_then(|settings| settings.get_mut("cash"))
+                        .filter(|cash| cash.is_object())
+                    {
+                        if cash["sweepTo"].as_str() == Some(pending_uuid.as_str()) {
+                            cash["sweepTo"] = Value::Null;
+                        }
+                        if let Some(order) =
+                            cash.get_mut("shortfallOrder").and_then(Value::as_array_mut)
+                        {
+                            order.retain(|id| id.as_str() != Some(pending_uuid.as_str()));
+                        }
                     }
                     self.confirm_delete = None;
                     self.selected = Page::Dashboard;
                     self.dirty = true;
                 } else {
                     self.confirm_delete = None;
-                    self.error = Some(String::from("Delete failed: account data is malformed."));
+                    self.file_error =
+                        Some(String::from("Delete failed: account data is malformed."));
                 }
             }
         }
@@ -448,6 +709,9 @@ impl eframe::App for FpApp {
                         })
                         .show(ui, |ui| match &page {
                             Page::Dashboard => crate::dashboard::show(self, ui),
+                            Page::CashFlow => crate::cashflow::show(self, ui),
+                            Page::Checks => crate::checks::show(self, ui),
+                            Page::Figures => crate::checks::show_figures(ui),
                             Page::Settings => crate::settings_view::show(self, ui),
                             Page::Account(uuid) => {
                                 let uuid = uuid.clone();
@@ -578,7 +842,7 @@ mod tests {
         let app = harness.state();
         assert!(app.comparison.is_none());
         assert!(
-            app.error
+            app.file_error
                 .as_deref()
                 .unwrap_or_default()
                 .contains("notes.json")
@@ -661,9 +925,12 @@ mod tests {
 
         let app = harness.state();
         assert!(
-            app.error.as_deref().unwrap_or_default().contains("parse"),
-            "expected a parse error, got {:?}",
-            app.error
+            app.file_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("notes.json"),
+            "expected a file error, got {:?}",
+            app.file_error
         );
         assert!(app.data.is_null(), "the open plan should be left alone");
     }
@@ -693,7 +960,7 @@ mod tests {
         harness.run();
 
         assert_eq!(
-            harness.state().error.as_deref(),
+            harness.state().file_error.as_deref(),
             Some("Failed to save file: nope")
         );
     }

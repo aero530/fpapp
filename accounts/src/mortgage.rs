@@ -14,6 +14,10 @@ fn default_appreciation() -> PercentInput {
     PercentInput::ConstantFloat(0_f64)
 }
 
+fn default_selling_costs() -> f64 {
+    6_f64
+}
+
 /// Loan type specifically tailored for mortgages
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,12 +55,29 @@ pub struct Mortgage {
     /// Yearly change in the home's value as a percent
     #[serde(default = "default_appreciation")]
     home_appreciation: PercentInput,
+    /// Cash paid toward the home in the year the mortgage starts [in
+    /// today's dollars].  Zero for a home already owned.
+    #[serde(default)]
+    down_payment: f64,
+    /// Closing costs paid in the year the mortgage starts [in today's dollars]
+    #[serde(default)]
+    closing_costs: f64,
+    /// Year the home is sold: the mortgage is paid off from the proceeds,
+    /// the rest goes to cash, and property costs stop.  None keeps the home.
+    #[serde(default)]
+    sale_year: Option<YearInput>,
+    /// Cost of selling as a percent of the sale price (agents, fees)
+    #[serde(default = "default_selling_costs")]
+    selling_costs: f64,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
     /// Tables used to store simulation results
     #[serde(skip)]
     analysis: LoanTables,
+    /// The sale year, resolved
+    #[serde(skip)]
+    sold_in: Option<u32>,
     /// Calculated date values as a year based on input values
     #[serde(skip)]
     dates: Dates,
@@ -105,9 +126,22 @@ impl Account for Mortgage {
         require_non_negative(self.escrow_value, "escrow value")?;
         require_non_negative(self.home_value, "home value")?;
         require_non_negative(self.ltv_limit, "LTV limit")?;
+        require_non_negative(self.down_payment, "down payment")?;
+        require_non_negative(self.closing_costs, "closing costs")?;
+        if !(0.0..=100.0).contains(&self.selling_costs) {
+            return Err(Error::config(format!(
+                "selling costs must be between 0 and 100 percent (got {})",
+                self.selling_costs
+            )));
+        }
+        self.sold_in = self
+            .sale_year
+            .as_ref()
+            .map(|year| year.value(settings, linked_dates, YearEvalType::EndOut));
         require_rate_above_neg_100(self.rate.value(settings), "interest rate")?;
         require_rate_above_neg_100(self.home_appreciation.value(settings), "home appreciation")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         self.analysis = LoanTables::new(
             &self.table,
             &Table::default(),
@@ -148,7 +182,9 @@ impl Account for Mortgage {
         // the home counts from the year the mortgage starts, and stays an
         // asset after the mortgage is paid off
         let owned_from = self.dates.year_out?.start;
-        (year >= owned_from && self.home_value > 0_f64).then(|| self.home_value_in(year, settings))
+        let sold = self.sold_in.is_some_and(|sold_in| year >= sold_in);
+        (year >= owned_from && !sold && self.home_value > 0_f64)
+            .then(|| self.home_value_in(year, settings))
     }
     fn simulate(
         &mut self,
@@ -170,6 +206,40 @@ impl Account for Mortgage {
         }
 
         let opening_balance = self.analysis.value.get(year).unwrap();
+
+        // Sold: the proceeds pay the selling costs and what is still owed,
+        // and the rest arrives as cash.  Nothing is paid from then on.  (Any
+        // tax on the gain is not worked out: most of it is usually excluded.)
+        if let Some(sold_in) = self.sold_in
+            && year >= sold_in
+        {
+            let proceeds = if year == sold_in && year >= year_out.start {
+                self.home_value_in(year, settings) * (1_f64 - self.selling_costs / 100_f64)
+                    - opening_balance
+            } else {
+                0_f64
+            };
+            self.analysis.interest.update(year, 0_f64);
+            self.analysis.insurance.update(year, 0_f64);
+            self.analysis.escrow.update(year, 0_f64);
+            self.analysis
+                .payments
+                .update(year, opening_balance.max(0_f64));
+            self.analysis.value.insert(year, 0_f64);
+            return Ok(YearlyImpact {
+                income: proceeds.max(0_f64),
+                expense: (-proceeds).max(0_f64),
+                ..Default::default()
+            });
+        }
+
+        // Buying: the down payment and closing costs leave cash in the year
+        // the mortgage starts
+        let purchase_costs = if year == year_out.start {
+            fixed_with_inflation(self.down_payment + self.closing_costs, year, settings)
+        } else {
+            0_f64
+        };
         let paying = year_out.contains(year) && opening_balance > 0_f64;
 
         // Property tax and insurance rise with inflation.  They are owed
@@ -197,7 +267,14 @@ impl Account for Mortgage {
         // Interest accrues regardless of the payment window.
         let principal_and_interest = if paying {
             let scheduled = self.payment_type.value(self.payment_value, year, settings);
-            (scheduled - insurance_payment - self.escrow_value).max(0_f64)
+            // A fixed payment covers escrow at today's level, and the rise
+            // in escrow is paid on top.  A payment that rises with inflation
+            // already includes that rise, so this year's escrow comes out.
+            let escrow_in_payment = match self.payment_type {
+                PaymentOptions::FixedWithInflation => escrow_now,
+                _ => self.escrow_value,
+            };
+            (scheduled - insurance_payment - escrow_in_payment).max(0_f64)
         } else {
             0_f64
         };
@@ -239,7 +316,7 @@ impl Account for Mortgage {
         }
 
         Ok(YearlyImpact {
-            expense: result.payment,
+            expense: result.payment + purchase_costs,
             ..Default::default()
         })
     }
@@ -267,6 +344,11 @@ mod tests {
             escrow_after_payoff: false,
             home_value: 100000.0,
             home_appreciation: default_appreciation(),
+            down_payment: 0.0,
+            closing_costs: 0.0,
+            sale_year: None,
+            selling_costs: 6.0,
+            sold_in: None,
             notes: None,
             analysis: LoanTables::default(),
             dates: Dates::default(),
@@ -304,6 +386,69 @@ mod tests {
         let impact = account.simulate(2002, &totals, &settings, None).unwrap();
         assert_approx_eq!(f64, impact.expense, 0.0);
         assert_approx_eq!(f64, account.get_value(2002).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_payment_that_rises_with_inflation_covers_the_risen_escrow() {
+        // 600 a year in 2000 dollars, 5% inflation, one year on: the payment
+        // is 630 and escrow 52.50, so 630 - 50 - 52.50 goes to the loan and
+        // nothing is paid on top
+        let mut account = test_account(100000.0);
+        account.payment_type = PaymentOptions::FixedWithInflation;
+        let settings = test_settings_values();
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        account.simulate(2000, &totals, &settings, None).unwrap();
+        let before = account.get_value(2000).unwrap();
+        let impact = account.simulate(2001, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 630.0, epsilon = 1e-6);
+        assert_approx_eq!(
+            f64,
+            before - account.get_value(2001).unwrap(),
+            527.5,
+            epsilon = 1e-6
+        );
+    }
+
+    #[test]
+    fn selling_pays_off_the_loan_and_stops_the_costs() {
+        let mut account = test_account(40000.0);
+        account.escrow_after_payoff = true;
+        account.sale_year = Some(YearInput::ConstantInt(2002));
+        let settings = level_settings();
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        account.simulate(2000, &totals, &settings, None).unwrap();
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        let owed = account.get_value(2001).unwrap();
+        assert_eq!(account.home_value(2001, &settings), Some(100000.0));
+        // 100000 less 6% selling costs less what is owed
+        let sale = account.simulate(2002, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, sale.income, 94000.0 - owed, epsilon = 1e-6);
+        assert_approx_eq!(f64, sale.expense, 0.0);
+        assert_eq!(account.get_value(2002), Some(0.0));
+        assert_eq!(account.home_value(2002, &settings), None);
+        let after = account.simulate(2003, &totals, &settings, None).unwrap();
+        assert_eq!((after.income, after.expense), (0.0, 0.0));
+    }
+
+    #[test]
+    fn buying_takes_the_down_payment_and_closing_costs_out_of_cash() {
+        let mut account = test_account(1000.0);
+        account.table = Table([(2005, 1000.0)].into_iter().collect());
+        account.start_out = YearInput::ConstantInt(2005);
+        account.down_payment = 20000.0;
+        account.closing_costs = 3000.0;
+        let settings = level_settings();
+        account.init(None, &settings).unwrap();
+        let totals = YearlyTotals::new();
+        let before = account.simulate(2004, &totals, &settings, None).unwrap();
+        assert_eq!(before.expense, 0.0);
+        assert_eq!(account.home_value(2004, &settings), None);
+        let bought = account.simulate(2005, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, bought.expense, 600.0 + 23000.0, epsilon = 1e-6);
+        let next = account.simulate(2006, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, next.expense, 600.0, epsilon = 1e-6);
     }
 
     #[test]

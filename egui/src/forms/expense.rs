@@ -38,6 +38,8 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             // an expense is one or the other
             if is_hc {
                 a["isEducation"] = json!(false);
+                // medical bills do not shrink with the retirement lifestyle
+                a["scalesWithCol"] = json!(false);
             }
             c = true;
         }
@@ -52,6 +54,7 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             a["isEducation"] = json!(is_edu);
             if is_edu {
                 a["isHealthcare"] = json!(false);
+                a["scalesWithCol"] = json!(false);
             }
             c = true;
         }

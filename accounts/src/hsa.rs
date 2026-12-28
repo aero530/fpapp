@@ -40,7 +40,7 @@ pub struct Hsa {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret yearly_contribution
     contribution_type: ContributionOptions,
@@ -122,6 +122,7 @@ impl Account for Hsa {
         }
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         self.analysis = SavingsTables::new(&self.table, &None, &None, &None, &None);
         self.dates = Dates {
             year_in: self.get_range_in(settings, linked_dates),
@@ -208,7 +209,8 @@ impl Account for Hsa {
                 } else {
                     0_f64
                 };
-                let cap = fixed_with_inflation(limit + catch_up, year, settings);
+                // the limit is indexed; the catch-up is fixed in law
+                let cap = fixed_with_inflation(limit, year, settings) + catch_up;
                 result.employer_contribution = result.employer_contribution.min(cap);
                 result.contribution = result.contribution.min(cap - result.employer_contribution);
             }
@@ -414,7 +416,7 @@ mod tests {
         );
         // outside the table: the nearest year
         assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2000).0, 8550.0);
-        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2040).0, 8750.0);
+        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2040).0, 9000.0);
     }
 
     #[test]

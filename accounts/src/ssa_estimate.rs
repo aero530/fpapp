@@ -73,6 +73,19 @@ const COMPUTATION_YEARS: usize = 35;
 /// Age of first eligibility for retirement benefits
 const ELIGIBILITY_AGE: u32 = 62;
 
+/// First and last year the wage index is on file for
+pub fn wage_index_years() -> (u32, u32) {
+    (AWI_FIRST_YEAR, AWI_FIRST_YEAR + AWI.len() as u32 - 1)
+}
+
+/// First and last year the taxable maximum is on file for
+pub fn taxable_maximum_years() -> (u32, u32) {
+    (
+        TAXABLE_MAX_FIRST_YEAR,
+        TAXABLE_MAX_FIRST_YEAR + TAXABLE_MAX.len() as u32 - 1,
+    )
+}
+
 /// The national average wage index for `year`.  Years after the table are
 /// projected at `growth` (a fraction: 0.04 for 4% a year); years before it
 /// use its first entry.
@@ -113,6 +126,46 @@ pub fn bend_points(eligibility_year: u32, growth: f64) -> (f64, f64) {
         (BEND_POINTS_1979.0 * ratio).round(),
         (BEND_POINTS_1979.1 * ratio).round(),
     )
+}
+
+/// Typical earnings by age, as a share of the national average wage, for
+/// someone whose career averages about the average wage.  Used only for
+/// its shape: past years with nothing on record are assumed to follow it,
+/// so pay at 22 is taken to have been a smaller share of the average wage
+/// than pay at 45.  Approximate, after the pattern of the Social Security
+/// actuaries' scaled-worker factors.
+const CAREER_PROFILE: [(u32, f64); 12] = [
+    (18, 0.20),
+    (21, 0.33),
+    (25, 0.60),
+    (30, 0.84),
+    (35, 0.97),
+    (40, 1.04),
+    (45, 1.07),
+    (50, 1.06),
+    (55, 1.01),
+    (60, 0.93),
+    (65, 0.80),
+    (70, 0.70),
+];
+
+/// The career profile at `age`, interpolated between its points
+pub fn career_profile(age: u32) -> f64 {
+    let (first, last) = (CAREER_PROFILE[0], CAREER_PROFILE[CAREER_PROFILE.len() - 1]);
+    if age <= first.0 {
+        return first.1;
+    }
+    if age >= last.0 {
+        return last.1;
+    }
+    for pair in CAREER_PROFILE.windows(2) {
+        let ((low_age, low), (high_age, high)) = (pair[0], pair[1]);
+        if age <= high_age {
+            let share = (age - low_age) as f64 / (high_age - low_age) as f64;
+            return low + (high - low) * share;
+        }
+    }
+    last.1
 }
 
 /// What the formula made of one year of earnings

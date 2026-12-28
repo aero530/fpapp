@@ -32,6 +32,10 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
         ui.end_row();
         c |= widgets::f64_field(ui, "Compound Periods/Year:", a, "compoundTime", 1.0,
             "Number of payments (and interest periods) per year: 12 for a standard monthly mortgage");
+        // there is always at least one period a year
+        if a["compoundTime"].as_f64().is_some_and(|periods| periods < 1.0) {
+            a["compoundTime"] = serde_json::json!(1.0);
+        }
         ui.end_row();
         c |= widgets::f64_field(ui, "Mortgage Insurance ($):", a, "mortgageInsurance", 10.0,
             "Yearly mortgage insurance payment [in today's dollars]");
@@ -62,6 +66,37 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
         c |= widgets::percent_input(ui, "Home Appreciation (%):", uuid, &mut a["homeAppreciation"],
             "Yearly change in the home's value. A rising value ends mortgage insurance sooner.");
         ui.end_row();
+        c |= widgets::f64_field(ui, "Down Payment ($):", a, "downPayment", 1000.0,
+            "For a home bought during the plan: cash paid toward it in the Start Year, in today's dollars. Leave at 0 for a home you already own.");
+        ui.end_row();
+        c |= widgets::f64_field(ui, "Closing Costs ($):", a, "closingCosts", 500.0,
+            "For a home bought during the plan: fees paid in the Start Year, in today's dollars");
+        ui.end_row();
+
+        ui.label("");
+        let mut selling = !a["saleYear"].is_null();
+        if ui.checkbox(&mut selling, "Sell the home")
+            .on_hover_text("In the sale year the home is sold at its value then: the selling costs and what is still owed come out, the rest arrives as cash, and the mortgage, escrow and insurance stop. Add an Expense for rent or put the cash toward another Mortgage account to model what comes next. Tax on the gain is not worked out.")
+            .changed()
+        {
+            a["saleYear"] = if selling { json!("yearRetire") } else { Value::Null };
+            c = true;
+        }
+        ui.end_row();
+        if selling {
+            c |= widgets::year_input(ui, "  Sale Year:", uuid, &mut a["saleYear"],
+                "The year the home is sold");
+            ui.end_row();
+            if a["sellingCosts"].is_null() {
+                a["sellingCosts"] = json!(6.0);
+            }
+            c |= widgets::f64_field(ui, "  Selling Costs (%):", a, "sellingCosts", 0.5,
+                "Agent fees and other costs of selling, as a percent of the sale price");
+            if a["sellingCosts"].as_f64().is_some_and(|p| p > 100.0) {
+                a["sellingCosts"] = json!(100.0);
+            }
+            ui.end_row();
+        }
         c |= widgets::notes_field(ui, a);
         ui.end_row();
     });

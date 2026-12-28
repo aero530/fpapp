@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use super::tax::{FilingStatus, TaxMode, TaxTable, bracket_tax};
+use super::tax::{FilingStatus, TaxMode, TaxTable, bracket_tax_for};
 use crate::Error;
+use crate::figures;
 
 /// Generic span (something that has a min and max value)
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -110,10 +111,24 @@ pub struct AccountRules {
     pub early_withdrawal_penalty: bool,
 }
 
+/// Where the variable-return analysis gets its good and bad years from
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum MonteCarloMode {
+    /// Independent random years
+    #[default]
+    Random,
+    /// The order of years in market history, one run starting at each year
+    /// on file (so crashes, recoveries and long booms come as they did)
+    History,
+}
+
 /// Settings for the variable-return (Monte Carlo) analysis
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MonteCarloSettings {
+    /// Random years or a replay of market history
+    pub mode: MonteCarloMode,
     /// Number of randomised runs
     pub trials: u32,
     /// Yearly volatility of each account as a multiple of its expected
@@ -124,16 +139,48 @@ pub struct MonteCarloSettings {
 impl Default for MonteCarloSettings {
     fn default() -> Self {
         MonteCarloSettings {
+            mode: MonteCarloMode::Random,
             trials: 500,
             volatility_ratio: 2.0,
         }
     }
 }
 
+/// Which accounts a cash shortfall is covered from first
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortfallStrategy {
+    /// The accounts in `shortfall_order`, then the rest by name
+    #[default]
+    Listed,
+    /// After-tax savings, then pre-tax accounts, then Roth accounts
+    TaxableFirst,
+    /// Pre-tax accounts, then after-tax savings, then Roth accounts
+    PretaxFirst,
+    /// Every account in proportion to its balance
+    Proportional,
+}
+
+/// Health insurance premiums the plan adds on its own
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HealthcareSettings {
+    /// Charge Medicare Part B and D premiums, with the income-related
+    /// surcharge, for each person from 65
+    pub medicare_premiums: bool,
+    /// Yearly cost of private health insurance for each retired person
+    /// under 65 [in today's dollars]
+    pub pre65_premium: f64,
+}
+
 /// How the cash balance is reconciled with savings at the end of each year
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CashSettings {
+    /// Cash held at the start of the plan
+    pub starting: f64,
+    /// Which accounts a shortfall is covered from first
+    pub shortfall_strategy: ShortfallStrategy,
     /// Cash to keep on hand.  Only cash above this amount is swept, and
     /// shortfall-driven withdrawals leave this much untouched.
     pub buffer: f64,
@@ -185,6 +232,16 @@ pub struct Settings {
     /// filing status and the plan's first year.
     #[serde(default)]
     pub tax_table: Option<TaxTable>,
+    /// Charge Social Security and Medicare tax on wages
+    #[serde(default)]
+    pub payroll_tax: bool,
+    /// State income tax as a flat percent of taxable income (Social
+    /// Security benefits are left out, as most states do)
+    #[serde(default)]
+    pub state_tax_rate: f64,
+    /// Health insurance premiums added by the plan
+    #[serde(default)]
+    pub healthcare: HealthcareSettings,
     /// Age-based account rules
     #[serde(default)]
     pub rules: AccountRules,
@@ -273,15 +330,134 @@ impl Settings {
                     + capital_gains.max(0_f64) * (self.tax_capital_gains / 100_f64)
             }
             TaxMode::Brackets => {
-                let table = self.tax_table();
-                bracket_tax(
+                let table = self.tax_table_in(year);
+                bracket_tax_for(
                     table,
                     self.index_from(table.year, year),
                     ordinary,
                     capital_gains,
+                    self.seniors_in(year),
                 )
             }
         }
+    }
+    /// True while `owner` is alive in `year`.  The spouse counts only when
+    /// one is configured.
+    pub fn is_alive(&self, owner: Owner, year: u32) -> bool {
+        match owner {
+            Owner::Primary => year <= self.year_die(),
+            Owner::Spouse => self.spouse.is_some() && year <= self.spouse_year_die(),
+        }
+    }
+    /// How the household files in `year`: jointly while both of a couple are
+    /// alive (and for the year of the first death), single afterwards
+    pub fn filing_status_in(&self, year: u32) -> FilingStatus {
+        if self.filing_status == FilingStatus::MarriedJoint
+            && self.spouse.is_some()
+            && year > self.year_die().min(self.spouse_year_die())
+        {
+            FilingStatus::Single
+        } else {
+            self.filing_status
+        }
+    }
+    /// People in the household who are alive and 65 or over in `year`
+    pub fn seniors_in(&self, year: u32) -> u32 {
+        [Owner::Primary, Owner::Spouse]
+            .into_iter()
+            .filter(|owner| self.is_alive(*owner, year) && self.age_of(*owner, year) >= 65)
+            .count() as u32
+    }
+    /// The figures bracket mode uses in `year`: the plan's own, or the
+    /// published federal ones for that year's filing status
+    pub fn tax_table_in(&self, year: u32) -> &TaxTable {
+        self.tax_table
+            .as_ref()
+            .unwrap_or_else(|| TaxTable::federal(self.filing_status_in(year), self.year_start()))
+    }
+    /// How much more ordinary income fits under the top of the bracket taxed
+    /// at `rate` percent in `year`, given the ordinary income so far (before
+    /// Social Security), gains and benefits.  Extra income can also make
+    /// more of the benefits taxable, which is counted.  None in flat mode or
+    /// when the table has no such bracket.
+    pub fn bracket_room(
+        &self,
+        year: u32,
+        ordinary: f64,
+        capital_gains: f64,
+        benefits: f64,
+        rate: f64,
+    ) -> Option<f64> {
+        if self.tax_mode != TaxMode::Brackets {
+            return None;
+        }
+        let table = self.tax_table_in(year);
+        let index = self.index_from(table.year, year);
+        let deduction =
+            table.standard_deduction + table.senior_deduction * self.seniors_in(year) as f64;
+        let ceiling = (table.bracket_top(rate)? + deduction) * index;
+        let taxable_with = |extra: f64| {
+            let ordinary = ordinary + extra;
+            ordinary
+                + self
+                    .ssa
+                    .taxable_benefit(ordinary + capital_gains.max(0_f64), benefits)
+        };
+        if taxable_with(0_f64) >= ceiling {
+            return Some(0_f64);
+        }
+        // taxable income only rises with extra income, so halve the range
+        let (mut low, mut high) = (0_f64, ceiling - ordinary.min(ceiling));
+        for _ in 0..60 {
+            let middle = (low + high) / 2_f64;
+            if taxable_with(middle) > ceiling {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        Some(low)
+    }
+    /// State income tax on ordinary income (before Social Security) and gains
+    pub fn state_tax(&self, ordinary: f64, capital_gains: f64) -> f64 {
+        (ordinary + capital_gains.max(0_f64)).max(0_f64) * self.state_tax_rate / 100_f64
+    }
+    /// Health insurance premiums the plan charges in `year`: Medicare from
+    /// 65 and private cover for retired people under 65.  `income` is the
+    /// household income the Medicare surcharge is based on (that of two
+    /// years earlier), in that earlier year's dollars, when known.
+    pub fn healthcare_premiums(&self, year: u32, income: Option<f64>) -> f64 {
+        let people = [
+            (Owner::Primary, self.year_retire()),
+            (Owner::Spouse, self.spouse_year_retire()),
+        ];
+        let alive = people
+            .iter()
+            .filter(|(owner, _)| self.is_alive(*owner, year))
+            .count();
+        let mut total = 0_f64;
+        for (owner, year_retire) in people {
+            if !self.is_alive(owner, year) {
+                continue;
+            }
+            let age = self.age_of(owner, year);
+            if age >= figures::MEDICARE_AGE {
+                if self.healthcare.medicare_premiums {
+                    // the surcharge looks back two years; thresholds and
+                    // premiums are stated in the figures' own year
+                    let basis = income
+                        .map(|income| {
+                            income / self.index_from(figures::MEDICARE_YEAR, year.saturating_sub(2))
+                        })
+                        .unwrap_or_default();
+                    total += figures::medicare_premium(basis, alive > 1)
+                        * self.index_from(figures::MEDICARE_YEAR, year);
+                }
+            } else if year >= year_retire {
+                total += self.healthcare.pre65_premium * self.index_from(self.year_start, year);
+            }
+        }
+        total
     }
     /// The figures bracket mode uses: the plan's own, or the published
     /// federal ones for the filing status and the plan's first year
@@ -306,6 +482,7 @@ impl Settings {
             .ssa
             .taxable_benefit(ordinary + capital_gains.max(0_f64), benefits);
         self.income_tax(year, ordinary + ssa_taxable, capital_gains)
+            + self.state_tax(ordinary, capital_gains)
     }
     /// The gross taxable withdrawal needed to leave `need` after the extra
     /// tax it causes — both the tax on the withdrawal itself and the tax on
@@ -319,6 +496,19 @@ impl Settings {
         benefits: f64,
         need: f64,
     ) -> f64 {
+        self.gross_up_with(year, ordinary, capital_gains, benefits, need, 0_f64)
+    }
+    /// As `gross_up`, when the withdrawal also costs `surcharge` of itself
+    /// (0.10 for the early-withdrawal penalty)
+    pub fn gross_up_with(
+        &self,
+        year: u32,
+        ordinary: f64,
+        capital_gains: f64,
+        benefits: f64,
+        need: f64,
+        surcharge: f64,
+    ) -> f64 {
         if need <= 0_f64 {
             return 0_f64;
         }
@@ -330,7 +520,7 @@ impl Settings {
         for _ in 0..200 {
             let extra =
                 self.tax_with_ssa(year, ordinary + gross, capital_gains, benefits) - base_tax;
-            let next = (need + extra).min(need * 50_f64);
+            let next = (need + extra + surcharge * gross).min(need * 50_f64);
             let done = (next - gross).abs() < 0.001;
             gross = next;
             if done {
@@ -423,6 +613,24 @@ impl Settings {
                 self.monte_carlo.volatility_ratio
             )));
         }
+        if !(0.0..=100.0).contains(&self.state_tax_rate) {
+            return Err(Error::config(format!(
+                "state tax rate must be between 0 and 100 percent (got {})",
+                self.state_tax_rate
+            )));
+        }
+        if !(self.cash.starting >= 0.0 && self.cash.starting.is_finite()) {
+            return Err(Error::config(format!(
+                "starting cash must not be negative (got {})",
+                self.cash.starting
+            )));
+        }
+        if !(self.healthcare.pre65_premium >= 0.0 && self.healthcare.pre65_premium.is_finite()) {
+            return Err(Error::config(format!(
+                "the health insurance premium before 65 must not be negative (got {})",
+                self.healthcare.pre65_premium
+            )));
+        }
         if self.cash.buffer < 0.0 {
             return Err(Error::config(format!(
                 "cash buffer must not be negative (got {})",
@@ -458,6 +666,34 @@ mod tests {
         assert!(!settings.is_retired(2010));
         assert!(settings.is_retired(2090));
         assert!(settings.is_retired(2040));
+    }
+
+    #[test]
+    fn a_couple_files_jointly_until_the_year_after_the_first_death() {
+        use super::super::tax::{FilingStatus, TaxMode};
+        use super::Person;
+        let mut settings = test_settings_values();
+        settings.tax_mode = TaxMode::Brackets;
+        settings.filing_status = FilingStatus::MarriedJoint;
+        settings.inflation_base = 0.0;
+        settings.year_start = 2025;
+        settings.year_born = 1955; // 70 in 2025, dies at 100 in 2055
+        settings.spouse = Some(Person {
+            year_born: 1965, // 60 in 2025
+            age_retire: 65,
+            age_die: 65, // dies in 2030
+        });
+        assert_eq!(settings.filing_status_in(2030), FilingStatus::MarriedJoint);
+        assert_eq!(settings.filing_status_in(2031), FilingStatus::Single);
+        assert_eq!(settings.seniors_in(2025), 1);
+        assert_eq!(settings.seniors_in(2030), 2);
+        assert_eq!(settings.seniors_in(2031), 1);
+        // joint with one senior: 100,000 - 31,500 - 1,600 = 66,900 taxable
+        let joint = 23_850.0 * 0.10 + (66_900.0 - 23_850.0) * 0.12;
+        assert!((settings.income_tax(2025, 100_000.0, 0.0) - joint).abs() < 0.01);
+        // single with one senior: 100,000 - 15,750 - 2,000 = 82,250 taxable
+        let single = 11_925.0 * 0.10 + 36_550.0 * 0.12 + (82_250.0 - 48_475.0) * 0.22;
+        assert!((settings.income_tax(2031, 100_000.0, 0.0) - single).abs() < 0.01);
     }
 
     #[test]
@@ -570,6 +806,7 @@ mod tests {
         settings.tax_table = Some(TaxTable {
             year: 2010,
             standard_deduction: 10_000.0,
+            senior_deduction: 0.0,
             brackets: vec![TaxBracket {
                 up_to: None,
                 rate: 10.0,

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 mod error;
 pub use error::Error;
-pub(crate) use error::{require_non_negative, require_rate_above_neg_100};
+pub(crate) use error::{require_non_negative, require_rate_above_neg_100, warn_if_stale};
 
 mod inputs;
 use inputs::{
@@ -23,6 +23,10 @@ use simulation::{LoanTables, SavingsTables, SingleTable, YearRange, YearlyImpact
 pub use simulation::{Dates, PlanSummary, PlotDataSet, Table, TableGroup, YearlyTotals};
 
 mod rules;
+pub use rules::full_retirement_age;
+
+mod figures;
+pub use figures::{FigureSet, RetirementLimits, built_in_figures, retirement_limits};
 
 mod ssa_estimate;
 pub use ssa_estimate::{IndexedYear, PrimaryInsurance};
@@ -48,6 +52,9 @@ use loan::Loan;
 
 mod mortgage;
 use mortgage::Mortgage;
+
+mod pension;
+use pension::Pension;
 
 mod retirement;
 use retirement::Retirement;
@@ -133,11 +140,29 @@ pub trait Account: std::fmt::Debug {
         Owner::Primary
     }
 
+    /// How the account's money is taxed, for accounts that hold money
+    fn tax_status(&self) -> Option<TaxStatus> {
+        None
+    }
+
+    /// The capital gain realised by the last `withdraw_extra`, handed over
+    /// once (zero for accounts that do not track what was paid in)
+    fn take_realized_gain(&mut self) -> f64 {
+        0_f64
+    }
+
     /// For an income account: what it pays in `year` — a recorded actual
     /// for any year, or the projection for a simulated year.  None for
     /// other accounts and for past years with nothing recorded.
     fn earnings_in(&self, _year: u32, _settings: &Settings) -> Option<f64> {
         None
+    }
+
+    /// The share of an extra (shortfall-covering) withdrawal in `year` that is
+    /// lost to a penalty: the early-withdrawal penalty on a pre-tax
+    /// retirement account, when that rule is on
+    fn extra_withdrawal_penalty(&self, _year: u32, _settings: &Settings) -> f64 {
+        0_f64
     }
 
     /// For a Social Security account: the income accounts chosen to count
@@ -206,6 +231,7 @@ pub trait Account: std::fmt::Debug {
 #[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq)]
 pub enum AccountType {
     Income,
+    Pension,
     Event,
     Ssa,
     Retirement,
@@ -221,6 +247,7 @@ impl std::fmt::Display for AccountType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             AccountType::Income => "income",
+            AccountType::Pension => "pension",
             AccountType::Event => "event",
             AccountType::Ssa => "ssa",
             AccountType::Retirement => "retirement",
@@ -255,6 +282,7 @@ impl AccountType {
     pub fn order() -> &'static [AccountType] {
         &[
             AccountType::Income,
+            AccountType::Pension,
             AccountType::Event,
             AccountType::Ssa,
             AccountType::Expense,
@@ -282,6 +310,7 @@ impl AccountType {
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum SimAccount {
     Income(Income),
+    Pension(Pension),
     Event(Event),
     Ssa(Ssa),
     Retirement(Retirement),
@@ -298,6 +327,7 @@ macro_rules! delegate {
     ($self:expr, $account:ident => $body:expr) => {
         match $self {
             SimAccount::Income($account) => $body,
+            SimAccount::Pension($account) => $body,
             SimAccount::Event($account) => $body,
             SimAccount::Ssa($account) => $body,
             SimAccount::Retirement($account) => $body,
@@ -363,8 +393,17 @@ impl Account for SimAccount {
     fn owner(&self) -> Owner {
         delegate!(self, a => a.owner())
     }
+    fn tax_status(&self) -> Option<TaxStatus> {
+        delegate!(self, a => a.tax_status())
+    }
+    fn take_realized_gain(&mut self) -> f64 {
+        delegate!(self, a => a.take_realized_gain())
+    }
     fn earnings_in(&self, year: u32, settings: &Settings) -> Option<f64> {
         delegate!(self, a => a.earnings_in(year, settings))
+    }
+    fn extra_withdrawal_penalty(&self, year: u32, settings: &Settings) -> f64 {
+        delegate!(self, a => a.extra_withdrawal_penalty(year, settings))
     }
     fn earnings_accounts(&self) -> Option<&[String]> {
         delegate!(self, a => a.earnings_accounts())
@@ -450,8 +489,8 @@ mod sample_plan_tests {
         let golden = [
             (2025, 183000.0, 37180.0, 20000.0, 236896.0),
             (2049, 239492.0, 75208.0, 20000.0, 5345786.0),
-            (2050, 157515.0, 56595.0, 20000.0, 5643283.0),
-            (2079, 548482.0, 310657.0, 20000.0, 33773885.0),
+            (2050, 156812.0, 55892.0, 20000.0, 5640223.0),
+            (2079, 541646.0, 303821.0, 20000.0, 33154117.0),
         ];
         for (year, income, tax, cash, saving) in golden {
             let close = |actual: f64, expected: f64| (actual - expected).abs() < 1.0;
@@ -489,8 +528,8 @@ mod sample_plan_tests {
         assert_eq!(totals.college.get(2038).unwrap(), 0.0);
         // both benefits from 2054 (Jordan claims at 67); after Alex's last
         // year (2075) Jordan steps up to Alex's larger benefit as a survivor
-        assert!(close(totals.ssa_benefit.get(2054).unwrap(), 185113.0));
-        assert!(close(totals.ssa_benefit.get(2076).unwrap(), 180163.0));
+        assert!(close(totals.ssa_benefit.get(2054).unwrap(), 176262.0));
+        assert!(close(totals.ssa_benefit.get(2076).unwrap(), 172048.0));
         // both benefits are estimated from the salaries in the plan: Alex's
         // from two recorded years, the income account and an assumed past
         let estimates = crate::ssa_estimates(&load_sample()).unwrap();
@@ -499,8 +538,8 @@ mod sample_plan_tests {
         let jordan = &estimates["c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5"];
         // Alex's benefit starts at retirement (65); Jordan claims at 67
         assert_eq!((alex.claim_age, jordan.claim_age), (65, 67));
-        assert!(close(alex.annual_benefit_today, 46038.0));
-        assert!(close(jordan.annual_benefit_today, 38652.0));
+        assert!(close(alex.annual_benefit_today, 43964.0));
+        assert!(close(jordan.annual_benefit_today, 36694.0));
         assert_eq!(
             (alex.recorded_years, alex.plan_years, alex.assumed_years),
             (2, 27, 14)

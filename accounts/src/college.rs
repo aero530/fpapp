@@ -25,7 +25,7 @@ pub struct College {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret yearly_contribution
     contribution_type: ContributionOptions,
@@ -74,6 +74,7 @@ impl Account for College {
         require_non_negative(self.withdrawal_value, "withdrawal value")?;
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         // College balances are excluded from the savings pool, so a
         // fraction-of-savings withdrawal computes this account's share of a
         // pool it is not part of — the amounts would be meaningless.

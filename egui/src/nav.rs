@@ -7,6 +7,7 @@ use crate::platform::{self, SaveMode};
 
 const ACCOUNT_TYPES: &[(&str, &str)] = &[
     ("income", "Income"),
+    ("pension", "Pension / Annuity"),
     ("event", "One-off Events"),
     ("ssa", "SSA"),
     ("retirement", "Retirement"),
@@ -32,18 +33,151 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                 app.selected = Page::Dashboard;
             }
             if ui
+                .selectable_label(app.selected == Page::CashFlow, "💰  Cash Flow")
+                .clicked()
+            {
+                app.selected = Page::CashFlow;
+            }
+            let problems = app.warnings.len()
+                + app.error.is_some() as usize
+                + app.file_error.is_some() as usize;
+            let checks_label = if problems > 0 {
+                format!("⚠  Checks ({})", problems)
+            } else {
+                String::from("✔  Checks")
+            };
+            if ui
+                .selectable_label(app.selected == Page::Checks, checks_label)
+                .clicked()
+            {
+                app.selected = Page::Checks;
+            }
+            if ui
                 .selectable_label(app.selected == Page::Settings, "⚙  Settings")
                 .clicked()
             {
                 app.selected = Page::Settings;
             }
+            if ui
+                .selectable_label(app.selected == Page::Figures, "📖  Built-in Figures")
+                .clicked()
+            {
+                app.selected = Page::Figures;
+            }
 
             ui.separator();
+
+            // Footer with New / Open / Save and the messages, laid out first
+            // so it always stays on screen; the account tree takes what is left
+            egui::Panel::bottom("nav_footer")
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("New").clicked() {
+                            request_new(app);
+                        }
+                        if ui.button("Open...").clicked() {
+                            request_open(app);
+                        }
+                    });
+                    let can_save = !app.data.is_null();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save"))
+                            .clicked()
+                        {
+                            save_file(app);
+                        }
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save As..."))
+                            .clicked()
+                        {
+                            save_file_as(app);
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(app.can_undo(), egui::Button::new("Undo"))
+                            .on_hover_text("Take back the last edit (Ctrl+Z)")
+                            .clicked()
+                        {
+                            app.undo();
+                        }
+                        if ui
+                            .add_enabled(app.can_redo(), egui::Button::new("Redo"))
+                            .on_hover_text("Put back the edit Undo took away (Ctrl+Y)")
+                            .clicked()
+                        {
+                            app.redo();
+                        }
+                    });
+
+                    if app.modified {
+                        ui.weak("● Unsaved changes");
+                    }
+
+                    let error_color = egui::Color32::from_rgb(220, 60, 60);
+                    if let Some(err) = &app.file_error.clone() {
+                        ui.add_space(4.0);
+                        ui.colored_label(error_color, format!("⚠ {}", err));
+                    }
+                    if let Some(err) = &app.error.clone() {
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("nav_error_scroll")
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                ui.colored_label(error_color, format!("⚠ {}", err));
+                            });
+                    }
+                    if let (None, None, Some(status)) =
+                        (&app.file_error, &app.error, &app.status.clone())
+                    {
+                        // Confirmation for the last file operation.  Mostly for the web
+                        // build, where a save is otherwise silent.
+                        ui.add_space(4.0);
+                        ui.weak(status);
+                    }
+
+                    // Engine warnings from the last analysis (misconfigurations that
+                    // were worked around rather than aborting the run)
+                    if !app.warnings.is_empty() {
+                        const MAX_SHOWN: usize = 2;
+                        let warning_color = egui::Color32::from_rgb(220, 150, 40);
+                        ui.add_space(4.0);
+                        for warning in app.warnings.iter().take(MAX_SHOWN) {
+                            ui.colored_label(warning_color, format!("⚠ {}", warning));
+                        }
+                        if app.warnings.len() > MAX_SHOWN {
+                            // the rest stay one click away instead of being dropped
+                            egui::CollapsingHeader::new(format!(
+                                "… and {} more",
+                                app.warnings.len() - MAX_SHOWN
+                            ))
+                            .id_salt("more_warnings")
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("more_warnings_scroll")
+                                    .max_height(160.0)
+                                    .show(ui, |ui| {
+                                        for warning in app.warnings.iter().skip(MAX_SHOWN) {
+                                            ui.colored_label(
+                                                warning_color,
+                                                format!("⚠ {}", warning),
+                                            );
+                                        }
+                                    });
+                            });
+                        }
+                    }
+                });
 
             // Scrollable account tree
             egui::ScrollArea::vertical()
                 .id_salt("nav_scroll")
-                .max_height(ui.available_height() - 48.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
@@ -102,75 +236,6 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                             }
                         }); // Frame
                 });
-
-            // Pinned footer with New / Open / Save
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("New").clicked() {
-                    request_new(app);
-                }
-                if ui.button("Open...").clicked() {
-                    request_open(app);
-                }
-            });
-            let can_save = !app.data.is_null();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save"))
-                    .clicked()
-                {
-                    save_file(app);
-                }
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save As..."))
-                    .clicked()
-                {
-                    save_file_as(app);
-                }
-            });
-
-            if app.modified {
-                ui.weak("● Unsaved changes");
-            }
-
-            if let Some(err) = &app.error.clone() {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(220, 60, 60), format!("⚠ {}", err));
-            } else if let Some(status) = &app.status.clone() {
-                // Confirmation for the last file operation.  Mostly for the web
-                // build, where a save is otherwise silent.
-                ui.add_space(4.0);
-                ui.weak(status);
-            }
-
-            // Engine warnings from the last analysis (misconfigurations that
-            // were worked around rather than aborting the run)
-            if !app.warnings.is_empty() {
-                const MAX_SHOWN: usize = 4;
-                let warning_color = egui::Color32::from_rgb(220, 150, 40);
-                ui.add_space(4.0);
-                for warning in app.warnings.iter().take(MAX_SHOWN) {
-                    ui.colored_label(warning_color, format!("⚠ {}", warning));
-                }
-                if app.warnings.len() > MAX_SHOWN {
-                    // the rest stay one click away instead of being dropped
-                    egui::CollapsingHeader::new(format!(
-                        "… and {} more",
-                        app.warnings.len() - MAX_SHOWN
-                    ))
-                    .id_salt("more_warnings")
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("more_warnings_scroll")
-                            .max_height(160.0)
-                            .show(ui, |ui| {
-                                for warning in app.warnings.iter().skip(MAX_SHOWN) {
-                                    ui.colored_label(warning_color, format!("⚠ {}", warning));
-                                }
-                            });
-                    });
-                }
-            }
         });
 }
 
@@ -194,9 +259,11 @@ fn default_plan(year_start: u32) -> serde_json::Value {
             // a new plan draws on savings when cash runs short; choosing an
             // account to sweep surplus cash into is left to the user
             "cash": {
+                "starting": 0.0,
                 "buffer": 0.0,
                 "sweepTo": null,
                 "coverShortfalls": true,
+                "shortfallStrategy": "listed",
                 "shortfallOrder": []
             }
         },
@@ -230,8 +297,12 @@ pub fn new_file(app: &mut FpApp) {
     app.file_name = None;
     app.selected = Page::Settings;
     app.error = None;
+    app.file_error = None;
     app.status = None;
+    app.comparison = None;
     app.dirty = true;
+    // "Save" must ask where to put the new plan, not write over the last file
+    app.file_io.forget_current_file();
 }
 
 /// Ask for a plan file.  The read lands in `FpApp` via the file-event queue —
@@ -261,7 +332,7 @@ fn request_save(app: &mut FpApp, mode: SaveMode) {
             );
         }
         Err(e) => {
-            app.error = Some(format!("Failed to serialize data: {}", e));
+            app.file_error = Some(format!("Failed to serialize data: {}", e));
         }
     }
 }
@@ -286,6 +357,14 @@ fn add_account(app: &mut FpApp, account_type: &str) {
         account["contributionLimit"] = json!(limit);
         account["catchUp"] = json!(catch_up);
     }
+    if account_type == "ssa"
+        && let Some(born) = app.data["settings"]["yearBorn"].as_u64()
+    {
+        // full retirement age depends on the birth year
+        let fra = accounts::full_retirement_age(born as u32);
+        account["fullRetirementAge"] = json!(fra);
+        account["claimAge"] = json!(fra.ceil() as u32);
+    }
     if let Some(accounts) = app.data["accounts"].as_object_mut() {
         accounts.insert(uuid.clone(), account);
         app.selected = Page::Account(uuid);
@@ -308,6 +387,18 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "owner": "self",
             "notes": null
         }),
+        "pension" => json!({
+            "type": "pension",
+            "name": "New Pension",
+            "owner": "self",
+            "amount": 12000.0,
+            "inflatesUntilStart": true,
+            "startIn": "yearRetire",
+            "cola": 0.0,
+            "survivorPercent": 0.0,
+            "taxable": true,
+            "notes": null
+        }),
         "event" => json!({
             "type": "event",
             "name": "New Event",
@@ -328,6 +419,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "workStartAge": 22,
             "earnings": {},
             "earningsAccounts": null,
+            "statementMode": false,
             "claimAge": 67,
             "fullRetirementAge": 67.0,
             "owner": "self",
@@ -432,6 +524,10 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "escrowAfterPayoff": true,
             "homeValue": 400000.0,
             "homeAppreciation": "inflationBase",
+            "downPayment": 0.0,
+            "closingCosts": 0.0,
+            "saleYear": null,
+            "sellingCosts": 6.0,
             "notes": null
         }),
         "savings" => json!({
@@ -448,6 +544,8 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "withdrawalType": "end_at_zero",
             "withdrawalValue": 0.0,
             "taxStatus": "contribute_taxed_earnings_taxed",
+            "costBasis": null,
+            "returnGlide": null,
             "notes": null
         }),
         _ => json!({"type": account_type, "name": "New Account"}),

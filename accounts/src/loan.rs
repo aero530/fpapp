@@ -54,6 +54,7 @@ impl Account for Loan {
         require_non_negative(self.payment_value, "payment value")?;
         require_rate_above_neg_100(self.rate.value(settings), "interest rate")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
 
         self.analysis = LoanTables::new(
             &self.table,

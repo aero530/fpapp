@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::inputs::fixed_with_inflation;
+use crate::inputs::{Glide, TaxMode, fixed_with_inflation};
 
 /// A yearly transfer to another retirement account: a Roth conversion when
 /// it moves pre-tax money into a Roth account
@@ -14,6 +14,11 @@ pub struct Conversion {
     pub to: String,
     /// Amount to move each year [in today's dollars]
     pub amount: f64,
+    /// Instead of a fixed amount: each year move whatever fills the tax
+    /// bracket with this rate (22 for "to the top of the 22% bracket").
+    /// Needs bracket tax mode.
+    #[serde(default)]
+    pub fill_bracket: Option<f64>,
     /// First calendar year of the conversions
     pub start: YearInput,
     /// Last calendar year of the conversions
@@ -44,7 +49,7 @@ pub struct Retirement {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret the value in yearly_contribution
     contribution_type: ContributionOptions,
@@ -73,6 +78,9 @@ pub struct Retirement {
     /// Yearly transfer to another retirement account (a Roth conversion)
     #[serde(default)]
     conversion: Option<Conversion>,
+    /// A return that changes with the owner's age
+    #[serde(default)]
+    return_glide: Option<Glide>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -122,9 +130,23 @@ impl Account for Retirement {
                 "the 'education expenses' withdrawal type is only for college accounts",
             ));
         }
+        if self.tax_status == TaxStatus::ContributeTaxedGainsTaxedWhenSold {
+            return Err(Error::config(
+                "the 'gains taxed when sold' tax status is only for savings accounts",
+            ));
+        }
+        if let Some(glide) = &self.return_glide {
+            glide.validate()?;
+        }
         self.conversion_years = match &self.conversion {
             Some(conversion) => {
                 require_non_negative(conversion.amount, "conversion amount")?;
+                if conversion.fill_bracket.is_some() && settings.tax_mode != TaxMode::Brackets {
+                    log::warn!(
+                        "account '{}': a conversion that fills a tax bracket needs the Federal brackets tax mode — nothing is converted",
+                        self.name
+                    );
+                }
                 Some(YearRange {
                     start: conversion
                         .start
@@ -138,6 +160,7 @@ impl Account for Retirement {
         };
         self.pending_transfer = None;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         self.analysis = SavingsTables::new(
             &self.table,
             &self.contributions,
@@ -198,6 +221,19 @@ impl Account for Retirement {
     fn withdrawals_taxable(&self) -> bool {
         self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed
     }
+    fn tax_status(&self) -> Option<TaxStatus> {
+        Some(self.tax_status)
+    }
+    fn extra_withdrawal_penalty(&self, year: u32, settings: &Settings) -> f64 {
+        if settings.rules.early_withdrawal_penalty
+            && self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed
+            && settings.age_of(self.owner, year) < rules::EARLY_WITHDRAWAL_AGE
+        {
+            rules::EARLY_WITHDRAWAL_PENALTY
+        } else {
+            0_f64
+        }
+    }
     fn withdraw_extra(&mut self, year: u32, amount: f64) -> f64 {
         let balance = self.analysis.value.get(year).unwrap_or_default();
         let taken = amount.min(balance).max(0_f64);
@@ -246,8 +282,12 @@ impl Account for Retirement {
         let traditional = self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed;
 
         // Calculate earnings
+        let expected = match &self.return_glide {
+            Some(glide) => glide.apply(self.yearly_return.value(settings), age),
+            None => self.yearly_return.value(settings),
+        };
         result.earning = self.analysis.value.get(year).unwrap()
-            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
+            * (settings.investment_return(expected, year) / 100.0);
 
         // Add earnings to earnings and value tables
         self.analysis.earnings.insert(year, result.earning);
@@ -367,7 +407,26 @@ impl Account for Retirement {
         if let (Some(conversion), Some(years)) = (&self.conversion, self.conversion_years)
             && years.contains(year)
         {
-            converted = fixed_with_inflation(conversion.amount, year, settings)
+            let wanted = match conversion.fill_bracket {
+                // what still fits under the top of the bracket, after the
+                // income counted so far this year and this account's own
+                Some(rate) => settings
+                    .bracket_room(
+                        year,
+                        totals.ordinary_before_ssa(year)
+                            + if traditional {
+                                result.withdrawal - result.contribution
+                            } else {
+                                0_f64
+                            },
+                        totals.capital_gains.get(year).unwrap_or_default(),
+                        totals.ssa_benefit.get(year).unwrap_or_default(),
+                        rate,
+                    )
+                    .unwrap_or_default(),
+                None => fixed_with_inflation(conversion.amount, year, settings),
+            };
+            converted = wanted
                 .min(self.analysis.value.get(year).unwrap_or_default())
                 .max(0_f64);
             if converted > 0_f64 {
@@ -382,11 +441,12 @@ impl Account for Retirement {
         // earnings, and withdrawals hit taxable income
         let (income_taxable, capital_gains) = match self.tax_status {
             // Paid with taxed income, earnings are not taxed, withdrawals are not taxed (Roth)
-            TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed => (0_f64, 0_f64),
+            TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+            | TaxStatus::ContributeTaxedGainsTaxedWhenSold => (0_f64, 0_f64),
             // Paid with taxed income, earnings are taxed in the year earned as capital gains
             TaxStatus::ContributeTaxedEarningsTaxed => (0_f64, result.earning),
             // Paid with taxed income, earnings are taxed in the year earned as ordinary income
-            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning, 0_f64),
+            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning.max(0_f64), 0_f64),
             // Paid with pretax income (a deduction) and taxed in year of use as income (401k/IRA)
             // (401k/IRA) — a conversion out of it is taxed the same way
             TaxStatus::ContributePretaxTaxedWhenUsed => {
@@ -438,6 +498,7 @@ mod tests {
             owner: Owner::Primary,
             contribution_limit: None,
             catch_up: None,
+            return_glide: None,
             conversion: None,
             notes: None,
             analysis: SavingsTables::default(),
@@ -646,6 +707,7 @@ mod tests {
         account.conversion = Some(Conversion {
             to: "roth-uuid".into(),
             amount: 2000.0,
+            fill_bracket: None,
             start: YearInput::ConstantInt(2000),
             end: YearInput::ConstantInt(2001),
         });
@@ -669,11 +731,45 @@ mod tests {
     }
 
     #[test]
+    fn conversion_can_fill_a_tax_bracket() {
+        use crate::inputs::FilingStatus;
+        let (mut account, mut settings) = idle_account();
+        account.table = Table([(2000, 500000.0)].into_iter().collect());
+        settings.tax_mode = TaxMode::Brackets;
+        settings.filing_status = FilingStatus::Single;
+        settings.inflation_base = 0.0;
+        settings.year_start = 2025;
+        account.conversion = Some(Conversion {
+            to: "roth-uuid".into(),
+            amount: 0.0,
+            fill_bracket: Some(12.0),
+            start: YearInput::ConstantInt(2025),
+            end: YearInput::ConstantInt(2026),
+        });
+        account.init(None, &settings).unwrap();
+        // 20,000 of other income this year: the 12% bracket ends at 48,475
+        // of taxable income, which is 64,225 before the 15,750 deduction
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2025, false).unwrap();
+        totals.update(
+            2025,
+            YearlyImpact {
+                income_taxable: 20000.0,
+                ..Default::default()
+            },
+        );
+        account.simulate(2025, &totals, &settings, None).unwrap();
+        let (_, converted) = account.take_transfer().unwrap();
+        assert_approx_eq!(f64, converted, 44225.0, epsilon = 0.01);
+    }
+
+    #[test]
     fn conversion_is_capped_by_the_balance() {
         let (mut account, settings) = idle_account();
         account.conversion = Some(Conversion {
             to: "roth-uuid".into(),
             amount: 25000.0,
+            fill_bracket: None,
             start: YearInput::ConstantInt(2000),
             end: YearInput::ConstantInt(2010),
         });

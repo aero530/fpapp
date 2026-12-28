@@ -75,6 +75,16 @@ impl Account for Event {
             return Err(Error::config("linked account dates provided but not used"));
         }
         require_non_negative(self.amount, "event amount")?;
+        let when = self.event_year(settings).start;
+        if when < settings.year_start() || when > settings.year_end() {
+            log::warn!(
+                "event '{}' is dated {}, outside the plan's years ({} to {}) — it will not happen",
+                self.name,
+                when,
+                settings.year_start(),
+                settings.year_end()
+            );
+        }
         self.analysis = SingleTable::default();
         self.dates = Dates {
             year_in: self.get_range_in(settings, linked_dates),

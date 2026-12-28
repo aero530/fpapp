@@ -1,6 +1,8 @@
+use crate::inputs::{Owner, ShortfallStrategy, TaxStatus};
+use crate::simulation::YearlyImpact;
 use crate::{
     Account, AccountType, Dates, Error, PlotDataSet, SimAccount, SsaEstimate, UserData,
-    YearlyTotals,
+    YearlyTotals, figures, ssa_estimate,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -45,6 +47,28 @@ pub(crate) fn run_with(
 
     for year in years {
         yearly_totals.add_year(year, true)?;
+        if year == data.settings.year_start() {
+            yearly_totals.add_starting_cash(year, cash.starting);
+        }
+
+        // Health insurance premiums the plan charges itself.  They go in
+        // before the accounts run so an HSA can pay them.
+        let surcharge_income = year.checked_sub(2).and_then(|earlier| {
+            Some(
+                yearly_totals.income_taxable.get(earlier)?.max(0_f64)
+                    + yearly_totals.capital_gains.get(earlier)?.max(0_f64),
+            )
+        });
+        let premiums = data.settings.healthcare_premiums(year, surcharge_income);
+        if premiums > 0_f64 {
+            yearly_totals.update(
+                year,
+                YearlyImpact {
+                    healthcare_expense: premiums,
+                    ..Default::default()
+                },
+            );
+        }
 
         for uuid in main_order.iter() {
             simulate_account(
@@ -55,6 +79,25 @@ pub(crate) fn run_with(
                 &mut yearly_totals,
                 &mut transfers,
             )?;
+        }
+
+        // Social Security and Medicare tax on each person's wages
+        if data.settings.payroll_tax {
+            let growth = data.settings.wage_growth();
+            let maximum = ssa_estimate::taxable_maximum(year, growth);
+            let mut tax = 0_f64;
+            for owner in [Owner::Primary, Owner::Spouse] {
+                let wages: f64 = account_order
+                    .iter()
+                    .map(|uuid| &data.accounts[uuid])
+                    .filter(|account| {
+                        account.type_id() == AccountType::Income && account.owner() == owner
+                    })
+                    .filter_map(|account| account.earnings_in(year, &data.settings))
+                    .sum();
+                tax += figures::payroll_tax(wages, maximum);
+            }
+            yearly_totals.set_payroll_tax(year, tax);
         }
 
         if !shortfall_order.is_empty() {
@@ -96,28 +139,42 @@ pub(crate) fn run_with(
         // Cover a cash shortfall from savings, in the configured order,
         // bringing cash back up to the buffer
         if cash.cover_shortfalls {
-            for uuid in cover_order.iter() {
-                let need = cash.buffer - yearly_totals.net.get(year).unwrap_or_default();
-                if need <= 0.005 {
-                    break;
+            if cash.shortfall_strategy == ShortfallStrategy::Proportional {
+                // every account gives its share of the gap by balance; what
+                // that leaves (tax on the withdrawals, an account that ran
+                // dry) is picked up in order below
+                let gap = cash.buffer - yearly_totals.net.get(year).unwrap_or_default();
+                let balances: Vec<f64> = cover_order
+                    .iter()
+                    .map(|uuid| data.accounts[uuid].get_value(year).unwrap_or_default())
+                    .collect();
+                let total: f64 = balances.iter().sum();
+                if gap > 0.005 && total > 0_f64 {
+                    for (uuid, balance) in cover_order.iter().zip(balances) {
+                        draw_for_shortfall(
+                            &mut data,
+                            &mut yearly_totals,
+                            uuid,
+                            year,
+                            gap * balance / total,
+                        );
+                    }
                 }
-                let account = data.accounts.get_mut(uuid).unwrap();
-                let taxable = account.withdrawals_taxable();
-                // a taxable withdrawal has to cover the tax it causes too
-                let wanted = if taxable {
-                    data.settings.gross_up(
-                        year,
-                        yearly_totals.ordinary_before_ssa(year),
-                        yearly_totals.capital_gains.get(year).unwrap_or_default(),
-                        yearly_totals.ssa_benefit.get(year).unwrap_or_default(),
-                        need,
-                    )
-                } else {
-                    need
-                };
-                let taken = account.withdraw_extra(year, wanted);
-                if taken > 0_f64 {
-                    yearly_totals.record_shortfall_withdrawal(year, taken, taxable, &data.settings);
+            }
+            for uuid in cover_order.iter() {
+                // an account whose gains are taxed leaves a little tax
+                // behind each time, so it is asked again until the gap closes
+                for _ in 0..12 {
+                    let need = cash.buffer - yearly_totals.net.get(year).unwrap_or_default();
+                    if need <= 0.005
+                        || draw_for_shortfall(&mut data, &mut yearly_totals, uuid, year, need)
+                            <= 0_f64
+                    {
+                        break;
+                    }
+                }
+                if cash.buffer - yearly_totals.net.get(year).unwrap_or_default() <= 0.005 {
+                    break;
                 }
             }
         }
@@ -401,6 +458,16 @@ fn validate_transfers(data: &UserData<SimAccount>) -> Result<(), Error> {
 fn validate_cash_settings(data: &UserData<SimAccount>) -> Result<(), Error> {
     if let Some(target) = &data.settings.cash.sweep_to {
         match data.accounts.get(target) {
+            // Swept cash has already been taxed.  An account whose
+            // withdrawals are taxed as income would tax it a second time.
+            Some(account)
+                if account.type_id() == AccountType::Savings && account.withdrawals_taxable() =>
+            {
+                return Err(Error::config(format!(
+                    "cash sweep target '{}' is a pre-tax account: surplus cash has already been taxed and would be taxed again when withdrawn — choose an after-tax savings account in Settings",
+                    account.name()
+                )));
+            }
             Some(account) if account.type_id() == AccountType::Savings => {}
             Some(account) => {
                 return Err(Error::config(format!(
@@ -418,10 +485,90 @@ fn validate_cash_settings(data: &UserData<SimAccount>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Accounts to draw from, in order, when cash would go negative: the
-/// configured order when there is one, otherwise Savings accounts and then
-/// Retirement accounts (each by name).
+/// Take enough out of one account at settlement to put `need` into cash,
+/// after the tax and penalty the withdrawal causes.  Returns what was taken.
+fn draw_for_shortfall(
+    data: &mut UserData<SimAccount>,
+    yearly_totals: &mut YearlyTotals,
+    uuid: &str,
+    year: u32,
+    need: f64,
+) -> f64 {
+    let Some(account) = data.accounts.get_mut(uuid) else {
+        return 0_f64;
+    };
+    let taxable = account.withdrawals_taxable();
+    // an early withdrawal from a pre-tax account is penalised like any other
+    let penalty = account.extra_withdrawal_penalty(year, &data.settings);
+    // a taxable withdrawal has to cover the tax (and penalty) it causes too
+    let wanted = if taxable {
+        data.settings.gross_up_with(
+            year,
+            yearly_totals.ordinary_before_ssa(year),
+            yearly_totals.capital_gains.get(year).unwrap_or_default(),
+            yearly_totals.ssa_benefit.get(year).unwrap_or_default(),
+            need,
+            penalty,
+        )
+    } else {
+        need / (1_f64 - penalty)
+    };
+    let taken = account.withdraw_extra(year, wanted);
+    let gain = account.take_realized_gain();
+    if taken > 0_f64 {
+        if penalty > 0_f64 {
+            yearly_totals.add_penalty(year, taken * penalty);
+        }
+        yearly_totals.record_shortfall_withdrawal_with_gain(
+            year,
+            taken,
+            taxable,
+            gain,
+            &data.settings,
+        );
+    }
+    taken
+}
+
+/// Accounts to draw from, in order, when cash would go negative.
+///
+/// Listed: the configured order first, then every other Savings account
+/// and then Retirement account (each by name), so an account added after
+/// the order was set is still drawn on, last.  The tax-type strategies
+/// ignore the list and group the accounts by how a withdrawal is taxed.
 fn shortfall_cover_order(data: &UserData<SimAccount>, account_order: &[String]) -> Vec<String> {
+    /// 0 after-tax savings, 1 pre-tax, 2 Roth
+    fn tax_group(account: &SimAccount) -> u8 {
+        match account.tax_status() {
+            Some(TaxStatus::ContributePretaxTaxedWhenUsed) => 1,
+            Some(TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed)
+                if account.type_id() == AccountType::Retirement =>
+            {
+                2
+            }
+            _ => 0,
+        }
+    }
+    let groups: Option<[u8; 3]> = match data.settings.cash.shortfall_strategy {
+        ShortfallStrategy::Listed => None,
+        ShortfallStrategy::TaxableFirst | ShortfallStrategy::Proportional => Some([0, 1, 2]),
+        ShortfallStrategy::PretaxFirst => Some([1, 0, 2]),
+    };
+    if let Some(groups) = groups {
+        return groups
+            .into_iter()
+            .flat_map(|group| {
+                account_order.iter().filter(move |uuid| {
+                    let account = &data.accounts[*uuid];
+                    matches!(
+                        account.type_id(),
+                        AccountType::Savings | AccountType::Retirement
+                    ) && tax_group(account) == group
+                })
+            })
+            .cloned()
+            .collect();
+    }
     let can_cover = |uuid: &String| {
         data.accounts.get(uuid).is_some_and(|account| {
             matches!(
@@ -438,18 +585,17 @@ fn shortfall_cover_order(data: &UserData<SimAccount>, account_order: &[String]) 
         .filter(|uuid| can_cover(uuid))
         .cloned()
         .collect();
-    if !configured.is_empty() {
-        return configured;
-    }
     let of_type = |type_id: AccountType| {
         account_order
             .iter()
             .filter(move |uuid| data.accounts[*uuid].type_id() == type_id)
             .cloned()
     };
-    of_type(AccountType::Savings)
+    let rest: Vec<String> = of_type(AccountType::Savings)
         .chain(of_type(AccountType::Retirement))
-        .collect()
+        .filter(|uuid| !configured.contains(uuid))
+        .collect();
+    configured.into_iter().chain(rest).collect()
 }
 
 /// Say so when the plan runs out of money, instead of leaving it to be
@@ -902,6 +1048,209 @@ mod tests {
         for year in 2020..=2022 {
             assert_approx_eq!(f64, totals.net.get(year).unwrap(), 0.0, epsilon = 0.01);
         }
+    }
+
+    #[test]
+    fn sweep_target_cannot_be_a_pretax_account() {
+        let accounts = format!(
+            "{},{}",
+            income_json("job", 10000.0),
+            drawdown_json("savings", "deferred", 0.0, "other", 0.0, TRADITIONAL)
+        );
+        let data = with_cash_settings(&accounts, r#"{ "sweepTo": "deferred" }"#);
+        assert!(
+            crate::run(data)
+                .unwrap_err()
+                .to_string()
+                .contains("pre-tax")
+        );
+    }
+
+    #[test]
+    fn shortfall_cover_from_a_young_owners_ira_includes_the_penalty() {
+        // 7000 of costs at 40 with the early-withdrawal rule on: each dollar
+        // taken loses 20% tax and the 10% penalty, so 10000 comes out.
+        let accounts = format!(
+            "{},{}",
+            drawdown_json("retirement", "ira", 100000.0, "other", 0.0, TRADITIONAL),
+            expense_json("living", 7000.0)
+        );
+        let mut data = with_cash_settings(&accounts, r#"{ "coverShortfalls": true }"#);
+        data.settings.rules.early_withdrawal_penalty = true;
+        let (plots, totals) = crate::run(data).unwrap();
+        assert_approx_eq!(
+            f64,
+            withdrawal(&plots, "ira", 2020),
+            10000.0,
+            epsilon = 0.01
+        );
+        assert_approx_eq!(
+            f64,
+            totals.penalty.get(2020).unwrap(),
+            1000.0,
+            epsilon = 0.01
+        );
+        assert_approx_eq!(
+            f64,
+            totals.tax_burden.get(2020).unwrap(),
+            3000.0,
+            epsilon = 0.01
+        );
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 0.0, epsilon = 0.01);
+    }
+
+    #[test]
+    fn accounts_left_out_of_the_shortfall_order_are_still_drawn_on() {
+        // only the small account is listed; once it is empty the other pays
+        let accounts = format!(
+            "{},{},{}",
+            drawdown_json("savings", "small", 5000.0, "other", 0.0, ROTH),
+            drawdown_json("savings", "large", 50000.0, "other", 0.0, ROTH),
+            expense_json("living", 15000.0)
+        );
+        let data = with_cash_settings(
+            &accounts,
+            r#"{ "coverShortfalls": true, "shortfallOrder": ["small"] }"#,
+        );
+        let (plots, totals) = crate::run(data).unwrap();
+        assert_approx_eq!(f64, withdrawal(&plots, "small", 2020), 5000.0);
+        assert_approx_eq!(f64, withdrawal(&plots, "large", 2020), 10000.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 0.0, epsilon = 0.01);
+    }
+
+    #[test]
+    fn starting_cash_is_there_from_the_first_year() {
+        let data = with_cash_settings(&expense_json("living", 1000.0), r#"{ "starting": 5000 }"#);
+        let totals = crate::run(data).unwrap().1;
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 4000.0);
+        assert_approx_eq!(f64, totals.net.get(2021).unwrap(), 3000.0);
+    }
+
+    #[test]
+    fn payroll_and_state_tax_are_paid_with_the_income_tax() {
+        let mut data = user_data(&income_json("job", 10000.0));
+        data.settings.payroll_tax = true;
+        data.settings.state_tax_rate = 5.0;
+        let totals = crate::run(data).unwrap().1;
+        // 20% federal, 5% state, 7.65% payroll
+        assert_approx_eq!(f64, totals.payroll_tax.get(2020).unwrap(), 765.0);
+        assert_approx_eq!(f64, totals.state_tax.get(2020).unwrap(), 500.0);
+        assert_approx_eq!(f64, totals.tax_burden.get(2020).unwrap(), 3265.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 6735.0);
+    }
+
+    #[test]
+    fn medicare_premiums_are_a_healthcare_cost_from_65() {
+        let mut data = user_data(&income_json("job", 10000.0));
+        data.settings.year_born = 1957;
+        data.settings.age_retire = 60;
+        data.settings.age_die = 73;
+        data.settings.healthcare.medicare_premiums = true;
+        data.settings.healthcare.pre65_premium = 6000.0;
+        let totals = crate::run(data).unwrap().1;
+        // 63 and 64: private cover; from 65 Part B and D with no surcharge
+        assert_approx_eq!(
+            f64,
+            totals.healthcare_expense_total.get(2020).unwrap(),
+            6000.0
+        );
+        assert_approx_eq!(
+            f64,
+            totals.healthcare_expense_total.get(2022).unwrap(),
+            12.0 * (209.4 + 41.33)
+        );
+    }
+
+    #[test]
+    fn shortfall_strategy_orders_accounts_by_tax_type() {
+        let accounts = format!(
+            "{},{},{},{}",
+            drawdown_json("retirement", "roth", 100000.0, "other", 0.0, ROTH),
+            drawdown_json("retirement", "ira", 100000.0, "other", 0.0, TRADITIONAL),
+            drawdown_json("savings", "bank", 10000.0, "other", 0.0, ROTH),
+            expense_json("living", 15000.0)
+        );
+        // the list says Roth first; the strategy overrides it
+        let data = with_cash_settings(
+            &accounts,
+            r#"{ "coverShortfalls": true, "shortfallOrder": ["roth"],
+                 "shortfallStrategy": "taxable_first" }"#,
+        );
+        let (plots, _) = crate::run(data).unwrap();
+        assert_approx_eq!(f64, withdrawal(&plots, "bank", 2020), 10000.0);
+        assert_approx_eq!(f64, withdrawal(&plots, "ira", 2020), 6250.0, epsilon = 0.01);
+        assert_approx_eq!(f64, withdrawal(&plots, "roth", 2020), 0.0);
+
+        let data = with_cash_settings(
+            &accounts,
+            r#"{ "coverShortfalls": true, "shortfallStrategy": "pretax_first" }"#,
+        );
+        let (plots, _) = crate::run(data).unwrap();
+        assert_approx_eq!(f64, withdrawal(&plots, "bank", 2020), 0.0);
+        assert_approx_eq!(
+            f64,
+            withdrawal(&plots, "ira", 2020),
+            18750.0,
+            epsilon = 0.01
+        );
+    }
+
+    #[test]
+    fn proportional_strategy_splits_the_shortfall_by_balance() {
+        let accounts = format!(
+            "{},{},{}",
+            drawdown_json("savings", "small", 10000.0, "other", 0.0, ROTH),
+            drawdown_json("savings", "large", 30000.0, "other", 0.0, ROTH),
+            expense_json("living", 4000.0)
+        );
+        let data = with_cash_settings(
+            &accounts,
+            r#"{ "coverShortfalls": true, "shortfallStrategy": "proportional" }"#,
+        );
+        let (plots, totals) = crate::run(data).unwrap();
+        assert_approx_eq!(f64, withdrawal(&plots, "small", 2020), 1000.0);
+        assert_approx_eq!(f64, withdrawal(&plots, "large", 2020), 3000.0);
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 0.0, epsilon = 0.01);
+    }
+
+    #[test]
+    fn gains_are_taxed_when_a_cost_basis_account_is_sold() {
+        // 20000 that cost 10000: half of every dollar taken out is gain,
+        // taxed at 10%.  Covering 10000 takes 10000 / 0.95.
+        let accounts = format!(
+            "{},{}",
+            drawdown_json(
+                "savings",
+                "brokerage",
+                20000.0,
+                "other",
+                0.0,
+                "contribute_taxed_gains_taxed_when_sold"
+            )
+            .replace(r#""notes": null"#, r#""costBasis": 10000, "notes": null"#),
+            expense_json("living", 10000.0)
+        );
+        let data = with_cash_settings(&accounts, r#"{ "coverShortfalls": true }"#);
+        let (plots, totals) = crate::run(data).unwrap();
+        assert_approx_eq!(
+            f64,
+            withdrawal(&plots, "brokerage", 2020),
+            10526.32,
+            epsilon = 0.02
+        );
+        assert_approx_eq!(
+            f64,
+            totals.capital_gains.get(2020).unwrap(),
+            5263.16,
+            epsilon = 0.02
+        );
+        assert_approx_eq!(
+            f64,
+            totals.tax_burden.get(2020).unwrap(),
+            526.32,
+            epsilon = 0.02
+        );
+        assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 0.0, epsilon = 0.02);
     }
 
     #[test]
@@ -1476,9 +1825,10 @@ mod tests {
 
     #[test]
     fn earnings_test_uses_the_linked_income_account() {
-        // born 1980, so 40 in 2020: well short of full retirement age.  With
-        // no inflation the limit in 2020 is the 2025 figure, 23400; wages of
-        // 33400 withhold 5000 of the 12000 benefit.
+        // born 1980, so 40 in 2020: well short of full retirement age.  The
+        // limit follows wages (no inflation here, 1% real growth), so in 2020
+        // it is the 2025 figure of 23400 less five years' growth; half of the
+        // wages above it is withheld from the 12000 benefit.
         let accounts = format!(
             "{},{}",
             income_json("job", 33400.0),
@@ -1488,7 +1838,13 @@ mod tests {
             }"#
         );
         let totals = run_totals(&accounts);
-        assert_approx_eq!(f64, totals.ssa_benefit.get(2020).unwrap(), 7000.0);
+        let limit = 23400.0 / f64::powi(1.01, 5);
+        assert_approx_eq!(
+            f64,
+            totals.ssa_benefit.get(2020).unwrap(),
+            12000.0 - (33400.0 - limit) / 2.0,
+            epsilon = 1e-6
+        );
     }
 
     #[test]

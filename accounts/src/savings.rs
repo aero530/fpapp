@@ -26,7 +26,7 @@ pub struct Savings {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret the value in yearly_contribution
     contribution_type: ContributionOptions,
@@ -38,15 +38,48 @@ pub struct Savings {
     withdrawal_value: f64,
     /// How cashflow in this account is treated for tax purposes
     tax_status: TaxStatus,
+    /// What was paid for the holdings behind the starting balance, for an
+    /// account whose gains are taxed when sold.  None means the whole
+    /// starting balance: no gain so far.
+    #[serde(default)]
+    cost_basis: Option<f64>,
+    /// A return that changes with age (your own: a savings account has no
+    /// owner of its own)
+    #[serde(default)]
+    return_glide: Option<crate::inputs::Glide>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
     /// Tables used to store simulation results
     #[serde(skip)]
     analysis: SavingsTables,
+    /// What has been paid in and not yet taken out again
+    #[serde(skip)]
+    basis: f64,
+    /// Gain realised by the last settlement withdrawal, until collected
+    #[serde(skip)]
+    pending_gain: f64,
     /// Calculated date values as a year based on input values
     #[serde(skip)]
     dates: Dates,
+}
+
+impl Savings {
+    fn tracks_basis(&self) -> bool {
+        self.tax_status == TaxStatus::ContributeTaxedGainsTaxedWhenSold
+    }
+    /// Take `amount` out of a balance of `balance` and return the gain in
+    /// it: every dollar withdrawn carries the account's average share of
+    /// growth.  A loss is not carried anywhere.
+    fn realize(&mut self, amount: f64, balance: f64) -> f64 {
+        if !self.tracks_basis() || amount <= 0_f64 || balance <= 0_f64 {
+            return 0_f64;
+        }
+        let share = (amount / balance).min(1_f64);
+        let basis_out = self.basis * share;
+        self.basis -= basis_out;
+        (amount - basis_out).max(0_f64)
+    }
 }
 
 impl Account for Savings {
@@ -72,6 +105,20 @@ impl Account for Savings {
             ));
         }
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
+        if let Some(glide) = &self.return_glide {
+            glide.validate()?;
+        }
+        if let Some(basis) = self.cost_basis {
+            require_non_negative(basis, "cost basis")?;
+        }
+        // the starting balance is the latest one recorded before the plan
+        let opening = self
+            .table
+            .most_recent_value_before(settings.year_start())
+            .unwrap_or_default();
+        self.basis = self.cost_basis.unwrap_or(opening);
+        self.pending_gain = 0_f64;
 
         self.analysis = SavingsTables::new(
             &self.table,
@@ -130,14 +177,21 @@ impl Account for Savings {
     fn withdrawals_taxable(&self) -> bool {
         self.tax_status == TaxStatus::ContributePretaxTaxedWhenUsed
     }
+    fn tax_status(&self) -> Option<TaxStatus> {
+        Some(self.tax_status)
+    }
     fn withdraw_extra(&mut self, year: u32, amount: f64) -> f64 {
         let balance = self.analysis.value.get(year).unwrap_or_default();
         let taken = amount.min(balance).max(0_f64);
         if taken > 0_f64 {
+            self.pending_gain += self.realize(taken, balance);
             self.analysis.withdrawals.update(year, taken);
             self.analysis.value.update(year, -taken);
         }
         taken
+    }
+    fn take_realized_gain(&mut self) -> f64 {
+        std::mem::take(&mut self.pending_gain)
     }
     fn deposit(&mut self, year: u32, amount: f64) -> Result<(), Error> {
         if self.analysis.value.get(year).is_none() {
@@ -145,6 +199,7 @@ impl Account for Savings {
         }
         self.analysis.contributions.update(year, amount);
         self.analysis.value.update(year, amount);
+        self.basis += amount;
         Ok(())
     }
     fn simulate(
@@ -170,8 +225,15 @@ impl Account for Savings {
         let opening_balance = self.analysis.value.get(year).unwrap();
 
         // Calculate earnings
+        let expected = match &self.return_glide {
+            Some(glide) => glide.apply(
+                self.yearly_return.value(settings),
+                settings.age_of(Owner::Primary, year),
+            ),
+            None => self.yearly_return.value(settings),
+        };
         result.earning = self.analysis.value.get(year).unwrap()
-            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
+            * (settings.investment_return(expected, year) / 100.0);
 
         // Add earnings to earnings table & increase account value by earnings
         self.analysis.earnings.insert(year, result.earning);
@@ -207,14 +269,22 @@ impl Account for Savings {
             );
         }
 
+        // What is paid in is not taxed again when it comes out; the growth is
+        self.basis += result.contribution;
+        let balance_before_withdrawal = self.analysis.value.get(year).unwrap_or_default();
+        let realized = self.realize(result.withdrawal, balance_before_withdrawal);
+
         // Add withdrawal to withdrawal table and subtract from value tables
         self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         let (income_taxable, capital_gains) = match self.tax_status {
+            TaxStatus::ContributeTaxedGainsTaxedWhenSold => (0_f64, realized),
             TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed => (0_f64, 0_f64),
             TaxStatus::ContributeTaxedEarningsTaxed => (0_f64, result.earning),
-            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning, 0_f64),
+            // a loss is not a deduction against wages (as with gains,
+            // which the tax calculation floors at zero)
+            TaxStatus::ContributeTaxedEarningsTaxedAsIncome => (result.earning.max(0_f64), 0_f64),
             TaxStatus::ContributePretaxTaxedWhenUsed => {
                 (result.withdrawal - result.contribution, 0_f64)
             }
@@ -255,6 +325,10 @@ mod tests {
             withdrawal_type: WithdrawalOptions::Other,
             withdrawal_value: 0.0,
             tax_status: TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+            cost_basis: None,
+            return_glide: None,
+            basis: 0.0,
+            pending_gain: 0.0,
             notes: None,
             analysis: SavingsTables::default(),
             dates: Dates::default(),

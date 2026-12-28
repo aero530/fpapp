@@ -115,10 +115,11 @@ pub enum TaxStatus {
     /// Paid with taxed income, earnings are taxed in year earned as ordinary
     /// income (bank interest, bond coupons), withdrawals are not taxed
     ContributeTaxedEarningsTaxedAsIncome,
-    // not implemented.
-    // NOT IMPLEMENTED ## 2=payed with taxed income, earnings are taxed in year taken out as capital gains, withdrawals are not taxed
-    // aka 2
-    // NotImpliemented,
+    /// Paid with taxed income; nothing is taxed while the money grows, and
+    /// the growth in each withdrawal is taxed as a capital gain when it is
+    /// taken out (a brokerage account that is bought and held).  Savings
+    /// accounts only: they keep track of what was paid in.
+    ContributeTaxedGainsTaxedWhenSold,
     /// Paid with pretax income and taxed in year of use as income
     ///
     /// Contributions count as an expense (will be subtracted from net for the year).

@@ -2,7 +2,7 @@ use eframe::egui;
 use serde_json::{Value, json};
 
 use super::common::{
-    TAX_STATUS_TOOLTIP, WITHDRAWAL_TOOLTIP, contribution_limit_rows, contribution_rows,
+    TAX_STATUS_TOOLTIP, WITHDRAWAL_TOOLTIP, contribution_limit_rows, contribution_rows, glide_rows,
     in_out_year_rows, name_row, notes_row, owner_row, tax_status_row, withdrawal_rows,
     yearly_return_row,
 };
@@ -20,14 +20,53 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
         c |= owner_row(ui, a, "ret", uuid, app);
         c |= in_out_year_rows(ui, a, uuid);
         c |= contribution_rows(ui, a, "ret", uuid, 500.0);
+        // the federal limits for the plan's first year
+        let year_start = app.data["settings"]["yearStart"].as_u64().unwrap_or(0) as u32;
+        let limits = accounts::retirement_limits(year_start);
         c |= contribution_limit_rows(
             ui,
             a,
-            (23500.0, 7500.0),
-            "Cap your own contributions at the yearly limit (in today's dollars, raised with inflation). The 2025 limits are $23,500 for a 401(k) and $7,000 for an IRA.",
-            "Extra contribution allowed from age 50 ($7,500 for a 401(k) and $1,000 for an IRA in 2025)",
+            (limits.workplace, limits.workplace_catch_up),
+            &format!(
+                "Cap your own contributions at the yearly limit (in today's dollars, raised with inflation). The {} limits are {} for a 401(k) and {} for an IRA.",
+                limits.year,
+                widgets::fmt_dollars(limits.workplace),
+                widgets::fmt_dollars(limits.ira)
+            ),
+            &format!(
+                "Extra contribution allowed from age 50 ({} for a 401(k) and {} for an IRA in {})",
+                widgets::fmt_dollars(limits.workplace_catch_up),
+                widgets::fmt_dollars(limits.ira_catch_up),
+                limits.year
+            ),
         );
+        if !a["contributionLimit"].is_null() {
+            ui.label("");
+            ui.horizontal(|ui| {
+                for (label, limit, catch_up) in [
+                    ("Use 401(k) limit", limits.workplace, limits.workplace_catch_up),
+                    ("Use IRA limit", limits.ira, limits.ira_catch_up),
+                ] {
+                    if ui
+                        .small_button(label)
+                        .on_hover_text(format!(
+                            "{} with {} catch-up, the federal figures for {}",
+                            widgets::fmt_dollars(limit),
+                            widgets::fmt_dollars(catch_up),
+                            limits.year
+                        ))
+                        .clicked()
+                    {
+                        a["contributionLimit"] = json!(limit);
+                        a["catchUp"] = json!(catch_up);
+                        c = true;
+                    }
+                }
+            });
+            ui.end_row();
+        }
         c |= yearly_return_row(ui, a, uuid);
+        c |= glide_rows(ui, a, "the owner");
         c |= withdrawal_rows(ui, a, "ret", uuid, WITHDRAWAL_OPTIONS, WITHDRAWAL_TOOLTIP);
         c |= tax_status_row(ui, a, "ret", uuid, TAX_STATUS_OPTIONS, TAX_STATUS_TOOLTIP);
 
@@ -132,15 +171,60 @@ fn conversion(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) -> bool
                     &format!("ret_conv_{}", uuid),
                 );
                 ui.end_row();
-                c |= widgets::f64_field(
-                    ui,
-                    "Amount per Year ($):",
-                    conversion,
-                    "amount",
-                    500.0,
-                    "How much to move each year, in today's dollars (raised with inflation). Never more than the account holds.",
+                ui.label("How Much:").on_hover_text(
+                    "A set amount each year, or whatever fills a tax bracket: the usual way to plan Roth conversions in low-income years",
                 );
+                let fills = !conversion["fillBracket"].is_null();
+                let brackets = app.data["settings"]["taxMode"].as_str() == Some("brackets");
+                egui::ComboBox::new(format!("ret_conv_how_{}", uuid), "")
+                    .selected_text(if fills {
+                        "Fill a tax bracket"
+                    } else {
+                        "A set amount"
+                    })
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(!fills, "A set amount").clicked() && fills {
+                            conversion["fillBracket"] = Value::Null;
+                            c = true;
+                        }
+                        if ui.selectable_label(fills, "Fill a tax bracket").clicked() && !fills {
+                            conversion["fillBracket"] = json!(22.0);
+                            c = true;
+                        }
+                    });
                 ui.end_row();
+                if fills {
+                    ui.label("Up To The Top Of (%):").on_hover_text(
+                        "The bracket to fill, by its rate: 12 converts until taxable income reaches the top of the 12% bracket, 22 the top of the 22% bracket. Each year's amount is what still fits after the income already counted that year.",
+                    );
+                    let mut rate = conversion["fillBracket"].as_f64().unwrap_or(22.0);
+                    if ui
+                        .add(egui::DragValue::new(&mut rate).speed(1.0).range(0.0..=100.0))
+                        .changed()
+                    {
+                        conversion["fillBracket"] = json!(rate);
+                        c = true;
+                    }
+                    ui.end_row();
+                    if !brackets {
+                        ui.label("");
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 150, 40),
+                            "Needs Tax Mode set to Federal brackets in Settings",
+                        );
+                        ui.end_row();
+                    }
+                } else {
+                    c |= widgets::f64_field(
+                        ui,
+                        "Amount per Year ($):",
+                        conversion,
+                        "amount",
+                        500.0,
+                        "How much to move each year, in today's dollars (raised with inflation). Never more than the account holds.",
+                    );
+                    ui.end_row();
+                }
                 c |= widgets::year_input(
                     ui,
                     "First Year:",
@@ -159,6 +243,11 @@ fn conversion(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) -> bool
                 ui.end_row();
             });
         });
+        // "None" as the target means no conversion at all (a conversion
+        // must name the account it goes to)
+        if a["conversion"].is_object() && a["conversion"]["to"].is_null() {
+            a["conversion"] = Value::Null;
+        }
     }
     c
 }

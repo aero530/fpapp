@@ -20,8 +20,9 @@ impl ContributionOptions {
     /// The contribution amount for the year.
     ///
     /// `income` is the income the contribution is based on for percent-of-income
-    /// contributions: the linked income account's value when a link exists,
-    /// otherwise the total income accumulated so far this year.
+    /// contributions.  Retirement accounts pass the linked income account's
+    /// value when a link exists; every other caller passes the household's
+    /// wages for the year.
     pub fn value(
         &self,
         contribution_value: f64,

@@ -44,10 +44,16 @@ impl FileIo {
         }
     }
 
-    /// Ask where to put a CSV report and write it.
+    /// Ask where to put a report (CSV or HTML, by the name's ending) and
+    /// write it.
     pub fn export(&self, suggested_name: &str, text: String) {
+        let extension = Path::new(suggested_name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("csv")
+            .to_string();
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("CSV", &["csv"])
+            .add_filter(extension.to_uppercase(), &[extension.as_str()])
             .set_file_name(suggested_name)
             .save_file()
         else {
@@ -81,7 +87,7 @@ impl FileIo {
                 path
             }
         };
-        match std::fs::write(&path, text) {
+        match write_safely(&path, &text) {
             Ok(()) => self.finish(FileEvent::Saved {
                 name: file_name(&path),
                 path: Some(path),
@@ -89,6 +95,59 @@ impl FileIo {
             Err(e) => self.finish(FileEvent::Failed(format!("Failed to save file: {}", e))),
         }
     }
+
+    /// The desktop build tracks the open file by path, in the app itself
+    pub fn forget_current_file(&self) {}
+    pub fn accept_opened(&self) {}
+    /// Closing the window is intercepted by the app, not the platform
+    pub fn set_unsaved(&self, _unsaved: bool) {}
+}
+
+/// Write the plan without ever leaving a half-written file in its place:
+/// the text goes to a temporary file beside it, the file being replaced is
+/// kept as `<name>.bak`, and the temporary file is then renamed into place.
+fn write_safely(path: &Path, text: &str) -> std::io::Result<()> {
+    let sibling = |suffix: &str| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(suffix);
+        path.with_file_name(name)
+    };
+    let temporary = sibling(".tmp");
+    std::fs::write(&temporary, text)?;
+    if path.exists() {
+        // best effort: a backup that cannot be made must not stop the save
+        let _ = std::fs::copy(path, sibling(".bak"));
+    }
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
+/// Where the unsaved copy of the plan at `path` is kept
+fn autosave_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".autosave");
+    path.with_file_name(name)
+}
+
+/// Keep a copy of the unsaved plan beside its file.  The file itself is
+/// only ever written by Save.
+pub fn autosave(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(autosave_path(path), text)
+}
+
+/// The plan was saved (or its edits discarded): the copy is out of date
+pub fn clear_autosave(path: &Path) {
+    let _ = std::fs::remove_file(autosave_path(path));
+}
+
+/// The name of an unsaved copy left beside `path` that is newer than it:
+/// the app closed with edits that were never saved
+pub fn newer_autosave(path: &Path) -> Option<String> {
+    let copy = autosave_path(path);
+    let copied = std::fs::metadata(&copy).ok()?.modified().ok()?;
+    let saved = std::fs::metadata(path).ok()?.modified().ok()?;
+    (copied > saved).then(|| file_name(&copy))
 }
 
 fn file_name(path: &Path) -> String {
@@ -111,6 +170,26 @@ pub fn current_year() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_autosave_sits_beside_the_plan_until_cleared() {
+        let dir = std::env::temp_dir().join(format!("fpapp-autosave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("could not create the temp directory");
+        let path = dir.join("plan.json");
+        std::fs::write(&path, "saved").unwrap();
+        assert_eq!(newer_autosave(&path), None);
+        // (file times can be coarse: make sure the copy is the later one)
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        autosave(&path, "edited").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved");
+        assert_eq!(
+            newer_autosave(&path),
+            Some(String::from("plan.json.autosave"))
+        );
+        clear_autosave(&path);
+        assert_eq!(newer_autosave(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn file_io() -> FileIo {
         FileIo::new(eframe::egui::Context::default())
@@ -147,6 +226,31 @@ mod tests {
             _ => panic!("the save was not reported back to the app"),
         }
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_over_a_file_keeps_the_previous_version_as_a_backup() {
+        let dir = std::env::temp_dir().join(format!("fpapp-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("could not create the temp directory");
+        let path = dir.join("plan.json");
+        std::fs::write(&path, "old").unwrap();
+
+        let io = file_io();
+        io.save(
+            SaveMode::InPlace,
+            Some(&path),
+            "plan.json",
+            String::from("new"),
+        );
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("plan.json.bak")).unwrap(),
+            "old"
+        );
+        // nothing temporary is left behind
+        assert!(!dir.join("plan.json.tmp").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
