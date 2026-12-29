@@ -1,13 +1,84 @@
 use accounts::{AnalysisOutput, MonteCarloResult, SimAccount, SsaEstimate, UserData};
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+/// Clear every reference the other accounts and the cash rules hold to the
+/// account `uuid`: it is being deleted, or left out of a run
+pub fn detach_account(data: &mut Value, uuid: &str) {
+    if let Some(accounts) = data.get_mut("accounts").and_then(Value::as_object_mut) {
+        for (_, account) in accounts.iter_mut() {
+            if account["incomeLink"].as_str() == Some(uuid) {
+                account["incomeLink"] = Value::Null;
+            }
+            if account["spouseLink"].as_str() == Some(uuid) {
+                account["spouseLink"] = Value::Null;
+            }
+            // a Social Security estimate no longer counts it.
+            // (`get_mut`, not indexing: indexing a missing key on a mutable
+            // value would insert a null.)
+            if let Some(counted) = account
+                .get_mut("earningsAccounts")
+                .and_then(Value::as_array_mut)
+            {
+                counted.retain(|counted| counted.as_str() != Some(uuid));
+            }
+            // a conversion into it has nowhere to go
+            if account["conversion"]["to"].as_str() == Some(uuid) {
+                account["conversion"] = Value::Null;
+            }
+        }
+    }
+    // the cash rules may name it too
+    if let Some(cash) = data
+        .get_mut("settings")
+        .and_then(|settings| settings.get_mut("cash"))
+        .filter(|cash| cash.is_object())
+    {
+        if cash["sweepTo"].as_str() == Some(uuid) {
+            cash["sweepTo"] = Value::Null;
+        }
+        if let Some(order) = cash.get_mut("shortfallOrder").and_then(Value::as_array_mut) {
+            order.retain(|id| id.as_str() != Some(uuid));
+        }
+    }
+}
+
+/// The plan as the engine should run it: accounts marked closed are taken
+/// out, along with anything that points at them.  They stay in the file for
+/// their history.  Borrowed as it is when nothing is closed.
+pub fn active_plan(data: &Value) -> Cow<'_, Value> {
+    let closed: Vec<String> = data["accounts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, account)| crate::upkeep::is_closed(account))
+        .map(|(uuid, _)| uuid.clone())
+        .collect();
+    if closed.is_empty() {
+        return Cow::Borrowed(data);
+    }
+    let mut plan = data.clone();
+    for uuid in &closed {
+        if let Some(accounts) = plan.get_mut("accounts").and_then(Value::as_object_mut) {
+            accounts.remove(uuid);
+        }
+        detach_account(&mut plan, uuid);
+    }
+    Cow::Owned(plan)
+}
+
+/// Read the plan the engine should run
+fn user_data(data: &Value) -> Result<UserData<SimAccount>, String> {
+    // Deserialize by reference — no deep clone of the whole data blob per
+    // run, unless closed accounts have to be taken out first
+    UserData::<SimAccount>::deserialize(active_plan(data).as_ref())
+        .map_err(|e| format!("Parse error: {}", e))
+}
+
 pub fn run_analysis(data: &Value) -> Result<AnalysisOutput, String> {
-    // Deserialize by reference — no deep clone of the whole data blob per run
-    let user_data =
-        UserData::<SimAccount>::deserialize(data).map_err(|e| format!("Parse error: {}", e))?;
-    accounts::run(user_data).map_err(|e| e.to_string())
+    accounts::run(user_data(data)?).map_err(|e| e.to_string())
 }
 
 /// Seed for the variable-return analysis.  Fixed, so running it twice on the
@@ -16,16 +87,14 @@ pub fn run_analysis(data: &Value) -> Result<AnalysisOutput, String> {
 const MONTE_CARLO_SEED: u64 = 20_250_101;
 
 pub fn run_monte_carlo(data: &Value) -> Result<MonteCarloResult, String> {
-    let user_data =
-        UserData::<SimAccount>::deserialize(data).map_err(|e| format!("Parse error: {}", e))?;
-    accounts::run_monte_carlo(&user_data, MONTE_CARLO_SEED).map_err(|e| e.to_string())
+    accounts::run_monte_carlo(&user_data(data)?, MONTE_CARLO_SEED).map_err(|e| e.to_string())
 }
 
 /// The benefit each Social Security account works out from earnings, by
 /// account uuid.  Empty when the plan cannot be read: the analysis reports
 /// that error.
 pub fn ssa_estimates(data: &Value) -> HashMap<String, SsaEstimate> {
-    UserData::<SimAccount>::deserialize(data)
+    user_data(data)
         .ok()
         .and_then(|user_data| accounts::ssa_estimates(&user_data).ok())
         .unwrap_or_default()
@@ -163,5 +232,33 @@ mod tests {
         let estimates = ssa_estimates(&sample());
         assert_eq!(estimates.len(), 2);
         assert!(estimates.values().all(|e| e.annual_benefit_today > 0.0));
+    }
+
+    #[test]
+    fn a_closed_account_is_left_out_of_the_run_but_kept_in_the_file() {
+        let mut plan = sample();
+        let before = run_analysis(&plan).unwrap().1.summary().end_savings;
+        let (uuid, _) = plan["accounts"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, account)| account["type"] == "retirement")
+            .map(|(uuid, account)| (uuid.clone(), account.clone()))
+            .unwrap();
+        plan["accounts"][&uuid]["closed"] = json!(true);
+        // anything pointing at it is dropped for the run, not in the plan
+        plan["settings"]["cash"]["shortfallOrder"] = json!([uuid]);
+
+        let (plots, totals) = run_analysis(&plan).unwrap();
+        assert!(!plots.contains_key(&uuid));
+        assert!(totals.summary().end_savings < before);
+        assert_eq!(plan["settings"]["cash"]["shortfallOrder"], json!([uuid]));
+        // saving keeps the account and the flag
+        assert_eq!(
+            with_defaults(&plan)["accounts"][&uuid]["closed"],
+            json!(true)
+        );
+        // with nothing closed the plan is not copied
+        assert!(matches!(active_plan(&sample()), Cow::Borrowed(_)));
     }
 }

@@ -43,9 +43,15 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
         if !a["contributionLimit"].is_null() {
             ui.label("");
             ui.horizontal(|ui| {
-                for (label, limit, catch_up) in [
-                    ("Use 401(k) limit", limits.workplace, limits.workplace_catch_up),
-                    ("Use IRA limit", limits.ira, limits.ira_catch_up),
+                for (label, limit, catch_up, later, group) in [
+                    (
+                        "Use 401(k) limit",
+                        limits.workplace,
+                        limits.workplace_catch_up,
+                        limits.workplace_catch_up_60_63,
+                        "workplace",
+                    ),
+                    ("Use IRA limit", limits.ira, limits.ira_catch_up, 0.0, "ira"),
                 ] {
                     if ui
                         .small_button(label)
@@ -59,10 +65,55 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str, app: &FpApp) ->
                     {
                         a["contributionLimit"] = json!(limit);
                         a["catchUp"] = json!(catch_up);
+                        a["catchUp6063"] = json!(later);
+                        a["limitShared"] = json!(group);
                         c = true;
                     }
                 }
             });
+            ui.end_row();
+            c |= widgets::f64_field(
+                ui,
+                "Catch-Up At 60 To 63 ($):",
+                a,
+                "catchUp6063",
+                100.0,
+                &format!(
+                    "A larger catch-up that replaces the one above at ages 60 to 63: {} for a 401(k) in {}. Leave at 0 for an IRA, which has none.",
+                    widgets::fmt_dollars(limits.workplace_catch_up_60_63),
+                    limits.year
+                ),
+            );
+            ui.end_row();
+            ui.label("Limit Applies To:").on_hover_text(
+                "The federal limits are for each person, not each account. Shared: what the owner's other accounts with the same choice have already put in this year counts against this account's limit. Accounts are filled in name order.",
+            );
+            let shared = a["limitShared"].as_str().unwrap_or("").to_string();
+            const CHOICES: [(&str, &str); 3] = [
+                ("", "This account alone"),
+                ("workplace", "All the owner's 401(k)-type accounts"),
+                ("ira", "All the owner's IRAs"),
+            ];
+            egui::ComboBox::new(format!("ret_limit_shared_{}", uuid), "")
+                .selected_text(
+                    CHOICES
+                        .iter()
+                        .find(|(key, _)| *key == shared)
+                        .map(|(_, label)| *label)
+                        .unwrap_or("This account alone"),
+                )
+                .show_ui(ui, |ui| {
+                    for (key, label) in CHOICES {
+                        if ui.selectable_label(shared == key, label).clicked() {
+                            a["limitShared"] = if key.is_empty() {
+                                Value::Null
+                            } else {
+                                json!(key)
+                            };
+                            c = true;
+                        }
+                    }
+                });
             ui.end_row();
         }
         c |= yearly_return_row(ui, a, uuid);

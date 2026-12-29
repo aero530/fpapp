@@ -84,36 +84,30 @@ and the details of how saving works per browser.
 
 ## Computation Flow
 
-- Build simulation order: collect UUIDs grouped by AccountType in fixed sequence
-  (Income → Expense → HSA → Mortgage → Loan → College → Retirement → Savings → SSA),
-  sorted by account name within each type so results are deterministic.
-  SSA runs last so its taxable-benefit calculation sees all other income for
-  the year, including retirement/savings withdrawals.
-- For each account, call init(linked_dates, settings):
-    - Seeds internal year tables from historical user data
-    - Resolves the account's active date ranges
-- Main loop over each year y in [year_start, year_die]:
-  - Open year: initialize all accumulators; carry net forward from y-1
-    (zero, negative, and positive balances all roll forward)
-  - For each account (in type order):
-    - Resolve linked_value (income balance of the linked income account, if any)
-    - Call account.simulate(y, &totals, &settings, linked_value) → YearlyImpact
-      (all internal logic — earnings, contributions, withdrawals, payments,
-       expense amounts, tax treatment — is encapsulated here)
-    - Accumulate YearlyImpact into YearlyTotals immediately
-      (later accounts in the same year see the updated totals)
-  - Set totals.saving = Σ balances of Savings + Retirement accounts and
-    totals.hsa = Σ balances of HSA accounts (College balances are excluded
-    from the savings pool — they are earmarked for education)
-  - End-of-year settlement:
-    - Add income → net
-    - Deduct max(0, income_taxable) × tax_income
-      + max(0, capital_gains) × tax_capital_gains from net; record as tax_burden
-    - Deduct expense from net
-    - Deduct remaining healthcare_expense from net (zero it out;
-      HSA already covered what it could during its simulate() call)
-- Collect per-account plot data
-- Return (plot_data, yearly_totals)
+The engine (`accounts/`) runs the plan one year at a time. [accounts/README.md](accounts/README.md) has the detail; in outline:
+
+- Accounts marked closed are left out (the app does this before the engine sees the plan).
+- Validate the settings, then fix the simulation order: accounts grouped by type
+  (Income → Pension → Event → Social Security → Expense → HSA → Mortgage → Loan →
+  College → Retirement → Savings), by name within a type, so results are reproducible.
+- Initialise every account from its historical data, hand each Social Security
+  estimate its owner's earnings, and link spouses' benefits.
+- For each year from the plan's first to the later of the two deaths:
+  - Carry cash forward (the first year starts from the cash held today).
+  - Add the health-insurance premiums the plan charges itself.
+  - Simulate each account in order; each returns its effect on the year's
+    totals (income, taxable income, gains, expenses, penalties), which later
+    accounts can see. Accounts that withdraw "whatever the year needs" run last.
+  - Work out payroll tax on wages.
+  - Settle the year: tax Social Security once for the household, deposit
+    income, pay federal, state and payroll tax and penalties, pay expenses and
+    whatever healthcare and education costs the HSA and College accounts did
+    not cover, and deliver Roth conversions.
+  - Cover a cash shortfall from savings (in the chosen order, with the tax and
+    any penalty the withdrawal causes), then sweep cash above the buffer into
+    savings.
+  - Record the balance sheet: savings, HSA, College, debt, home value, net worth.
+- Return each account's chart data and the year-by-year totals.
 
 ## Data file format
 
@@ -285,3 +279,6 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Add cash on hand today, payroll and state tax, filing status that follows the household, Medicare premiums, pensions, buying and selling a home, and savings taxed when sold
 - Add a claiming-age comparison, bracket-filling Roth conversions, withdrawal order by tax type, goal seek, scenarios, returns that change with age and a market-history Monte Carlo
 - Add Social Security statement import, Cash Flow, Checks and Built-in Figures pages, undo and redo, autosave and backups, and a printable report
+- Add closed accounts, a Yearly Update page, estimating a balance forward from an old one, and rolling one account into another
+- Contribution limits can be shared across one person's accounts, with the larger catch-up at 60 to 63; add the 2025-2028 deduction for over-65s, tax on a home-sale gain, and the couple's threshold for the additional Medicare tax
+- Work after claiming raises a Social Security estimate; compare both claiming ages for a couple, with break-even ages; add a market-drop scenario

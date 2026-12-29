@@ -173,6 +173,9 @@ pub fn autosave(_path: &std::path::Path, _text: &str) -> std::io::Result<()> {
     Ok(())
 }
 pub fn clear_autosave(_path: &std::path::Path) {}
+pub fn read_autosave(_path: &std::path::Path) -> Option<String> {
+    None
+}
 pub fn newer_autosave(_path: &std::path::Path) -> Option<String> {
     None
 }

@@ -73,6 +73,7 @@ pub mod test_fixtures {
             state_tax_rate: 0.0,
             healthcare: Default::default(),
             rules: Default::default(),
+            market_drop: None,
             monte_carlo: Default::default(),
             return_shocks: Default::default(),
         }

@@ -13,6 +13,7 @@ The Financial Planner models your income, savings, expenses, and debt over your 
 │  📊 Dashboard   │   (Dashboard / Cash Flow / Checks /           │
 │  Cash Flow      │    Settings / Account form)                   │
 │  Checks         │                                               │
+│  Yearly Update  │                                               │
 │  ⚙  Settings    │                                               │
 │  ─────────────  │                                               │
 │  ▸ Income (1)   │                                               │
@@ -25,7 +26,7 @@ The Financial Planner models your income, savings, expenses, and debt over your 
 ```
 
 The **sidebar** on the left is always visible. It contains:
-- Navigation links to the Dashboard, Cash Flow, Checks, Settings and Built-in Figures pages
+- Navigation links to the Dashboard, Cash Flow, Checks, Yearly Update, Settings and Built-in Figures pages
 - A scrollable account tree, grouped by account type
 - **Undo** and **Redo**, and the file controls, at the bottom
 
@@ -50,7 +51,7 @@ The sidebar shows **● Unsaved changes** whenever the plan has edits that are n
 
 **Opening a file.** Only a plan file is accepted: anything else is refused with a message and the open plan is left as it is. Problems with files are shown in the sidebar and stay there until the next file action.
 
-**Backups (desktop app).** Each save keeps the previous version beside the plan as `name.json.bak`, and writes the new one in a way that cannot leave a half-written file. While a saved plan has unsaved edits, a copy is also written every two minutes to `name.json.autosave`; it is removed when you save. If the app closes unexpectedly, opening the plan tells you a newer autosave exists — open that file to recover the edits.
+**Backups (desktop app).** Each save keeps the previous version beside the plan as `name.json.bak`, and writes the new one in a way that cannot leave a half-written file. While a saved plan has unsaved edits, a copy is also written every two minutes to `name.json.autosave`; it is removed when you save. If the app closes unexpectedly, the sidebar says so the next time you open the plan: **Restore** loads those edits (as unsaved changes, so the file itself only changes when you Save) and **Discard** throws them away.
 
 Start fresh by clicking **New** (also offered on the welcome screen). The Settings page opens with sensible defaults — adjust them, add your accounts, then click **Save As…** to choose where the file lives. You can maintain separate files for different scenarios.
 
@@ -99,7 +100,7 @@ The derived values **Retire in** and **End year** are shown at the bottom of the
 | **Retirement Cost of Living (%)** | Your expected spending in retirement as a percentage of pre-retirement spending. `80` means you expect to spend 80 cents for every dollar you spend today. Applies to expenses that have *Scales with retirement cost-of-living* checked. |
 
 | **State Income Tax (%)** | A flat rate on taxable income and gains, on top of federal tax. Use your effective state rate (what you pay divided by your taxable income); `0` for none. Social Security benefits are left out, as most states do. |
-| **Payroll tax on wages** | Charges the employee's Social Security tax (6.2% up to each person's taxable maximum) and Medicare tax (1.45%, plus 0.9% above $200,000) on the pay from Income accounts. Off by default, because many people enter pay after these are taken out. |
+| **Payroll tax on wages** | Charges the employee's Social Security tax (6.2% up to each person's taxable maximum) and Medicare tax (1.45%) on the pay from Income accounts, plus the additional 0.9% Medicare tax on wages above $200,000 — or above $250,000 of a couple's combined wages when filing jointly. Off by default, because many people enter pay after these are taken out. |
 
 The two tax rates are used when **Work Out Tax Using** (under *Income Tax*, below) is set to *Flat rates*.
 
@@ -170,6 +171,7 @@ Household expenses and withdrawals should normally end at `yearEnd` (the last ye
 |---|---|
 | **Required minimum distributions** | From age 73 (75 if born in 1960 or later), each Traditional retirement account must withdraw at least its previous year-end balance divided by the IRS Uniform Lifetime factor, whatever its withdrawal settings say. The withdrawal is taxed as usual. |
 | **Early-withdrawal penalty** | Charges 10% on withdrawals from Traditional retirement accounts while the owner is under 59½ (60 in whole years), scheduled or made to cover a shortfall. Shown with the tax burden. |
+| **Temporary deduction for over-65s (2025-2028)** | On by default. In those tax years each person aged 65 or over deducts a further $6,000, reduced by 6% of income above $75,000 (single) or $150,000 (joint). Applies with *Federal brackets* and the built-in figures. |
 | **Social Security benefit cut** | A what-if for the trust-fund shortfall: reduces every Social Security benefit by **Benefit Cut (%)** from **Benefit Cut From Year** on. |
 | **Monte Carlo Runs** | How many randomised runs the Monte Carlo analysis on the Dashboard makes. |
 | **Monte Carlo Years** | *Random years* draws each year's market at random. *Replay market history* runs the plan once for each starting year from 1970, using the run of good and bad years that followed (wrapping round at the end), scaled to each account's own return and volatility. |
@@ -188,6 +190,20 @@ To delete an account, open it in the main panel and click the red **Delete** but
 ### Balance today
 
 Savings, Retirement, HSA, College, Loan and Mortgage forms have a **Balance at the start of {year}** field (**Owed at the start of...** for debts) near the top. It is the same number as the Historical Data row for the year before the plan starts, so either can be edited.
+
+When nothing is entered for that year and the newest balance on record is older, the plan starts from the old figure unchanged and a warning says so. **Estimate** fills the box with that balance worked forward — at the account's return with its fixed contributions, or at a loan's interest rate with its payments — as a stand-in until you have the figure from a statement.
+
+### Closed accounts
+
+Tick **Closed** at the top of one of those forms for an account that has been paid off, emptied or moved elsewhere. A closed account is left out of the plan, its charts and its checks, and hidden in the sidebar (tick **Show closed accounts** at the bottom of the list to see them). Everything entered stays in the file. An account whose newest balance is zero is also left alone by the "bring it up to date" warning without being closed.
+
+### Rolling one account into another
+
+**Roll this account into another**, on Savings, Retirement, HSA and College forms, moves what the account holds as the plan starts into another account of the same type and closes this one. Both keep their history, and **Undo** takes it back. Use it for an old 401(k) moved into an IRA.
+
+### Yearly Update
+
+The **Yearly Update** page lists every open account that holds a balance, with the newest figure on record and a box for the balance at the end of last year. Work down the list with your statements once a year. Old figures are shown in orange; **Estimate** and **Unchanged** fill in a stand-in for an account you have no statement for.
 
 ### Date fields — year input format
 
@@ -301,7 +317,9 @@ For the closest match to your statement, copy its "taxed Social Security earning
 
 **Importing your statement.** Under **Import earnings from a Social Security statement**, paste the earnings table copied from ssa.gov (year and taxed Social Security earnings on each line), or the contents of the XML file from *Download your statement data*, and click **Add to the earnings record**. A year already in the record is replaced.
 
-**Comparing claiming ages.** **Compare claiming ages** runs the whole plan once for each claiming age from 62 to 70 and lists the lifetime benefits, the savings and net worth at the end, and whether the money lasts. **Use** sets that age on the account. The comparison changes this account only; for a couple, compare each person in turn.
+**Comparing claiming ages.** **Compare claiming ages** runs the whole plan once for each claiming age from 62 to 70 and lists the lifetime benefits, the savings and net worth at the end, and whether the money lasts. **Ahead of 62 from age** is the break-even: the age from which claiming then has paid more in total than claiming at 62. **Use** sets that age on the account.
+
+When the account is linked to a spouse's benefit, **Compare both claiming ages** runs every pair of ages for the two of you (81 runs) and shows the net worth each leaves at the end, with the best pair marked; **Use both** sets the two ages.
 
 **Estimate and chart.** The estimate on the form is in today's dollars; the account's chart shows the dollars of each year, so the first bar is the estimate, adjusted for the claiming age, grown to the year the benefit starts. If the cost-of-living adjustment is set to something other than inflation, the form also shows the figure **Use this as my own figure** will copy: the entered benefit that grows by that adjustment into the same payments.
 
@@ -310,6 +328,8 @@ For the closest match to your statement, copy its "taxed Social Security earning
 **Claiming age.** Claiming before full retirement age reduces the benefit by 5/9 of 1% for each of the first 36 months and 5/12 of 1% for each month beyond; waiting adds 2/3 of 1% a month up to age 70. With a full retirement age of 67 that is 70% at 62, 86.7% at 65, 100% at 67 and 124% at 70.
 
 **Spousal and survivor benefits.** Link each person's account to the other's. While both are alive and the spouse has claimed, a person whose own full benefit is less than half the spouse's receives their own benefit plus a top-up of the difference; the top-up is reduced if claimed early, and delaying past full retirement age adds nothing to it. After the spouse's End Year, the survivor's benefit steps up to what the spouse was receiving, if that is larger.
+
+**Working after claiming.** If the income counted toward an estimate carries on after the benefit starts, the benefit is worked out again each year with the earnings to date, and rises from the following year when a new year of pay replaces a lower one among the 35 averaged.
 
 **Earnings test.** With an Income account linked, wages above the limit ($23,400 in 2025, raised with wages) withhold $1 of benefit for every $2 until the owner reaches full retirement age. The app does not model the later increase that repays withheld benefits.
 
@@ -327,7 +347,9 @@ Tax-advantaged savings accounts: 401(k), IRA, Roth IRA, etc.
 | **Withdrawal Start / End** | Years when money flows out of the account. |
 | **Contribution Type** | How the contribution amount is interpreted (see below). |
 | **Contribution Value** | Dollar amount or percentage, depending on Contribution Type. |
-| **Apply a yearly contribution limit** | Caps your own contributions at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 50. Both are in today's dollars and rise with inflation. **Use 401(k) limit** and **Use IRA limit** fill in the federal figures for the plan's first year ($23,500 + $7,500 and $7,000 + $1,000 in 2025; $24,500 + $8,000 and $7,500 + $1,100 in 2026; $25,500 + $8,500 and $7,500 + $1,100 in 2027). Employer matching is on top. The limit applies to this account, not to the person across all their accounts. |
+| **Apply a yearly contribution limit** | Caps your own contributions at **Contribution Limit ($)**, plus **Catch-Up Allowance ($)** from age 50. Both are in today's dollars and rise with inflation. **Use 401(k) limit** and **Use IRA limit** fill in the federal figures for the plan's first year ($23,500 + $7,500 and $7,000 + $1,000 in 2025; $24,500 + $8,000 and $7,500 + $1,100 in 2026; $25,500 + $8,500 and $7,500 + $1,100 in 2027). Employer matching is on top. |
+| **Catch-Up At 60 To 63 ($)** | A larger catch-up that replaces the ordinary one at ages 60 to 63 ($11,250 for a 401(k) in 2025 and 2026, $11,750 in 2027). Leave at 0 for an IRA. |
+| **Limit Applies To** | The federal limits are for each person, not each account. *This account alone* applies the limit here only. *All the owner's 401(k)-type accounts* and *All the owner's IRAs* make it one limit: what the owner's other accounts with the same choice have put in this year counts against it, in name order. The **Use ... limit** buttons choose this for you. |
 | **Yearly Return (%)** | Expected annual investment return. |
 | **Return changes with age** | A glide path: the return above applies up to one age, then moves in equal steps to a later return by a second age (for example 7% until 55, 4% from 70). |
 | **Withdrawal Type** | How withdrawals are calculated (see below). |
@@ -475,7 +497,7 @@ Home loan with support for escrow, mortgage insurance (PMI), and LTV-based PMI r
 | **Home Value ($)** | Current home value, used to calculate the loan-to-value ratio for PMI and counted as an asset in Net Worth from the mortgage's Start Year on. |
 | **Home Appreciation (%)** | Yearly change in the home's value. A number or `inflationBase`. |
 | **Down Payment ($)** / **Closing Costs ($)** | For a home bought during the plan: paid from cash in the Start Year, in today's dollars. Leave at `0` for a home you already own. |
-| **Sell the home** | Tick to give a **Sale Year** and **Selling Costs (%)**. In that year the mortgage is paid off, the sale price less costs and the loan is added to cash, and escrow, insurance and the home's value stop. Tax on the gain is not modelled. Add an Expense account for rent afterwards if you need one. |
+| **Sell the home** | Tick to give a **Sale Year** and **Selling Costs (%)**. In that year the mortgage is paid off, the sale price less costs and the loan is added to cash, and escrow, insurance and the home's value stop. **What The Home Cost ($)** is the price paid plus improvements: the gain over it, beyond the $250,000 ($500,000 filing jointly) the law leaves out for a main home, is taxed as a capital gain. Left at 0, only the rise in value from the plan's first year counts. Add an Expense account for rent afterwards if you need one. |
 | **Notes** | Free text for your own reference. |
 
 ---
@@ -541,7 +563,7 @@ The box at the top gives the verdict: whether the plan is funded through its las
 
 ### Scenarios
 
-Below the charts, **Scenarios** holds named variations of the plan: a different retirement age for either person, spending as a percent of what is entered, returns and inflation shifted by a number of points, and a Social Security cut. Each one is run alongside the plan, drawn on the Cash, Savings and Net Worth charts as a dotted line, and listed in a table with whether the money lasts and what is left at the end. Scenarios are saved in the plan file and do not change the plan itself.
+Below the charts, **Scenarios** holds named variations of the plan: a different retirement age for either person, spending as a percent of what is entered, returns and inflation shifted by a number of points, a Social Security cut, and a market drop in one year (the year you retire unless you choose another). In a drop, an account expecting 7% or more takes the whole fall; one expecting less is taken to hold fewer stocks and falls in proportion. Each one is run alongside the plan, drawn on the Cash, Savings and Net Worth charts as a dotted line, and listed in a table with whether the money lasts and what is left at the end. Scenarios are saved in the plan file and do not change the plan itself.
 
 ### Charts
 
@@ -576,12 +598,12 @@ Lists every yearly figure built into the app — tax tables, contribution limits
 
 The simulator favors clarity over tax-code fidelity. Keep these simplifications in mind when comparing its output against other tools:
 
-- **Tax.** Either two flat rates, or brackets, a standard deduction and capital-gains tiers (the published federal figures unless you enter your own) indexed by your inflation rate. State tax is a single flat rate; payroll tax is optional and treats every Income account as wages. Itemised deductions, credits and the temporary 2025-2028 extra deduction for those over 65 are not included. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
-- **Social Security.** The full-retirement-age benefit is either what you enter or an estimate from earnings; the estimate fills unrecorded past years from today's pay and a typical career pattern, projects the wage index at inflation plus real wage growth, and treats ten years of earnings as eligible. Claiming adjustments use whole years of age. Work after claiming does not raise the benefit; a survivor's benefit is "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
+- **Tax.** Either two flat rates, or brackets, a standard deduction and capital-gains tiers (the published federal figures unless you enter your own) indexed by your inflation rate. State tax is a single flat rate; payroll tax is optional and treats every Income account as wages. Itemised deductions and credits are not included. Deductions can offset other income in the same year, but a negative taxable total never produces a refund.
+- **Social Security.** The full-retirement-age benefit is either what you enter or an estimate from earnings; the estimate fills unrecorded past years from today's pay and a typical career pattern, projects the wage index at inflation plus real wage growth, and treats ten years of earnings as eligible. Claiming adjustments use whole years of age. A survivor's benefit is "the larger of the two"; benefits withheld by the earnings test are not repaid later. State taxes on benefits are not modelled.
 - **Required distributions and penalties.** Required minimum distributions use the Uniform Lifetime Table for every owner. The early-withdrawal penalty uses age 60 for 59½.
-- **Contribution limits** are the figures you enter, raised by your inflation rate rather than by the IRS's own rounding rules, and apply to each account separately.
+- **Contribution limits** are the figures you enter, raised by your inflation rate rather than by the IRS's own rounding rules. They apply to each account separately unless you set **Limit Applies To**; the Checks page points out a person with several accounts each on its own limit.
 - **Healthcare premiums.** Medicare premiums and surcharge tiers are the 2027 published figures moved with inflation, though premiums have usually risen faster. The surcharge uses taxable income, not the exact income measure Medicare uses.
-- **Homes.** A sale pays no tax on the gain, and renting is an Expense account you add yourself.
+- **Homes.** The gain on a sale is measured from one purchase price, with the full main-home exclusion; renting is an Expense account you add yourself.
 - **Monte Carlo.** Returns are drawn from a normal distribution, independently each year (or taken from market history in replay mode), with one shock shared by all accounts. Inflation, wages and spending do not vary between runs.
 - **Employer match follows the account's tax status.** A match into a Roth account is modeled as Roth money (never taxed). Real employer matches are pre-tax and taxed at withdrawal.
 - **"Taxed Yearly" accounts realize earnings annually.** All earnings are taxed in the year they are earned. *Taxed When Sold* defers tax and tracks one average cost basis for the account, not individual lots.
@@ -604,6 +626,8 @@ The simulator favors clarity over tax-code fidelity. Keep these simplifications 
 **Mark medical costs as healthcare expenses.** Create your HSA account, then open each medical Expense and check *Healthcare expense*. The simulation will draw from your HSA accounts first and charge any remainder to your cash balance.
 
 **Test the plan against bad markets.** *Run Monte Carlo* on the Dashboard shows how often the money lasts when returns vary. A plan that only works with average returns every year is fragile.
+
+**Keep it current.** Once a year, open *Yearly Update* and enter each account's balance from its statement; close the accounts you no longer hold.
 
 **Compare scenarios side by side.** Add a scenario on the Dashboard for a different retirement age, spending level or market. For changes a scenario cannot make (a Roth conversion, a different house), save a copy of the plan and use *Compare With...* to overlay the two.
 

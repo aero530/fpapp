@@ -39,7 +39,8 @@
     "taxTable": null,
     "rules": {
       "rmd": false,
-      "earlyWithdrawalPenalty": false
+      "earlyWithdrawalPenalty": false,
+      "seniorBonusDeduction": true
     },
     "monteCarlo": {
       "trials": 500,
@@ -51,7 +52,8 @@
     "healthcare": {
       "medicarePremiums": false,
       "pre65Premium": 0.0
-    }
+    },
+    "marketDrop": null
   },
   "accounts": {
     "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1": {
@@ -159,7 +161,9 @@
       "contributionLimit": null,
       "catchUp": null,
       "conversion": null,
-      "returnGlide": null
+      "returnGlide": null,
+      "catchUp6063": null,
+      "limitShared": null
     },
     "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5": {
       "type": "retirement",
@@ -189,7 +193,9 @@
       "contributionLimit": null,
       "catchUp": null,
       "conversion": null,
-      "returnGlide": null
+      "returnGlide": null,
+      "catchUp6063": null,
+      "limitShared": null
     },
     "f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6": {
       "type": "hsa",
@@ -336,7 +342,8 @@
       "downPayment": 0.0,
       "closingCosts": 0.0,
       "saleYear": null,
-      "sellingCosts": 6.0
+      "sellingCosts": 6.0,
+      "purchasePrice": null
     },
     "a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3": {
       "type": "savings",

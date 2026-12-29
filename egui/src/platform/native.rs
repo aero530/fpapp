@@ -141,6 +141,12 @@ pub fn clear_autosave(path: &Path) {
     let _ = std::fs::remove_file(autosave_path(path));
 }
 
+/// The unsaved copy kept beside `path`, if there is one
+pub fn read_autosave(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(autosave_path(path)).ok()?;
+    Some(text.trim_start_matches('\u{feff}').to_string())
+}
+
 /// The name of an unsaved copy left beside `path` that is newer than it:
 /// the app closed with edits that were never saved
 pub fn newer_autosave(path: &Path) -> Option<String> {
@@ -186,8 +192,10 @@ mod tests {
             newer_autosave(&path),
             Some(String::from("plan.json.autosave"))
         );
+        assert_eq!(read_autosave(&path).as_deref(), Some("edited"));
         clear_autosave(&path);
         assert_eq!(newer_autosave(&path), None);
+        assert_eq!(read_autosave(&path), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

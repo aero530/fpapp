@@ -13,6 +13,7 @@ pub enum Page {
     Dashboard,
     CashFlow,
     Checks,
+    YearlyUpdate,
     Figures,
     Settings,
     Account(String),
@@ -106,6 +107,14 @@ pub struct FpApp {
     history_step: bool,
     /// egui time of the last autosave
     last_autosave: f64,
+    /// A copy of unsaved edits newer than the open file is waiting beside it
+    pub autosave_waiting: bool,
+    /// List closed accounts in the sidebar
+    pub show_closed: bool,
+    /// The account chosen to roll the open account into
+    pub rollover_target: Option<String>,
+    /// The last comparison of both claiming ages, and the account it was for
+    pub claim_grid: Option<(String, crate::whatif::ClaimGrid)>,
 }
 
 /// How many steps back Undo can go
@@ -155,6 +164,10 @@ impl FpApp {
             snapshot: Value::Null,
             history_step: false,
             last_autosave: 0.0,
+            autosave_waiting: false,
+            show_closed: false,
+            rollover_target: None,
+            claim_grid: None,
         }
     }
 
@@ -224,6 +237,53 @@ impl FpApp {
         self.warning_buffer.clear();
     }
 
+    /// Compare every pair of claiming ages for a couple's two benefits
+    pub fn run_claiming_grid(&mut self, uuid: &str, spouse_uuid: &str) {
+        match crate::whatif::claiming_grid(&self.data, uuid, spouse_uuid) {
+            Ok(grid) => self.claim_grid = Some((uuid.to_string(), grid)),
+            Err(e) => {
+                self.claim_grid = None;
+                self.error = Some(e);
+            }
+        }
+        self.warning_buffer.clear();
+    }
+
+    /// Load the unsaved edits kept beside the open file.  They become
+    /// unsaved edits again: the file changes only on Save, and Undo goes
+    /// back to the plan as it was opened.
+    pub fn restore_autosave(&mut self) {
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        match crate::platform::read_autosave(&path)
+            .ok_or_else(|| String::from("the copy could not be read"))
+            .and_then(|text| parse_plan(&text))
+        {
+            Ok(data) => {
+                self.data = data;
+                self.dirty = true;
+                self.autosave_waiting = false;
+                self.status = Some(String::from(
+                    "Restored the unsaved edits. Save to keep them, or Undo to go back.",
+                ));
+                self.file_error = None;
+            }
+            Err(e) => {
+                self.file_error = Some(format!("Could not restore the unsaved edits: {}", e));
+            }
+        }
+    }
+
+    /// Throw away the unsaved edits kept beside the open file
+    pub fn discard_autosave(&mut self) {
+        if let Some(path) = &self.file_path {
+            crate::platform::clear_autosave(path);
+        }
+        self.autosave_waiting = false;
+        self.status = None;
+    }
+
     /// Offer the printable report as a web page, named after the plan.
     pub fn export_report(&mut self) {
         let Some(totals) = &self.yearly_totals else {
@@ -272,16 +332,11 @@ impl FpApp {
                             // only now is this the file "Save" writes back to
                             self.file_io.accept_opened();
                             // edits from a session that ended without saving
-                            if let Some(copy) = self
+                            self.autosave_waiting = self
                                 .file_path
                                 .as_deref()
                                 .and_then(crate::platform::newer_autosave)
-                            {
-                                self.status = Some(format!(
-                                    "Unsaved edits from an earlier session were kept in {} beside this file. Open that file to recover them.",
-                                    copy
-                                ));
-                            }
+                                .is_some();
                         }
                         Err(e) => {
                             self.file_error = Some(format!("Could not open {}: {}", name, e));
@@ -296,6 +351,7 @@ impl FpApp {
                     if let Some(path) = &self.file_path {
                         crate::platform::clear_autosave(path);
                     }
+                    self.autosave_waiting = false;
                     self.status = Some(format!("Saved {}", name));
                     self.file_name = Some(name);
                     self.file_error = None;
@@ -380,6 +436,7 @@ impl FpApp {
         self.monte_carlo = None;
         self.goal_answers = None;
         self.claim_rows = None;
+        self.claim_grid = None;
         match crate::analyze::run_analysis(&self.data) {
             Ok((plot_data, totals)) => {
                 self.plot_data = plot_data;
@@ -495,6 +552,7 @@ impl eframe::App for FpApp {
         // Keep a copy of unsaved edits beside the plan's file, so a crash or
         // power cut does not lose them.  The file itself is only written by Save.
         if self.modified
+            && !self.autosave_waiting
             && let Some(path) = &self.file_path
         {
             let now = ui.ctx().input(|i| i.time);
@@ -618,43 +676,7 @@ impl eframe::App for FpApp {
             } else if confirmed {
                 if let Some(accounts) = self.data["accounts"].as_object_mut() {
                     accounts.remove(&pending_uuid);
-                    for (_, acct) in accounts.iter_mut() {
-                        if acct["incomeLink"].as_str() == Some(pending_uuid.as_str()) {
-                            acct["incomeLink"] = Value::Null;
-                        }
-                        if acct["spouseLink"].as_str() == Some(pending_uuid.as_str()) {
-                            acct["spouseLink"] = Value::Null;
-                        }
-                        // a Social Security estimate no longer counts it.
-                        // (`get_mut`, not indexing: indexing a missing key
-                        // on a mutable value would insert a null.)
-                        if let Some(counted) = acct
-                            .get_mut("earningsAccounts")
-                            .and_then(Value::as_array_mut)
-                        {
-                            counted.retain(|uuid| uuid.as_str() != Some(pending_uuid.as_str()));
-                        }
-                        // a conversion into the deleted account has nowhere to go
-                        if acct["conversion"]["to"].as_str() == Some(pending_uuid.as_str()) {
-                            acct["conversion"] = Value::Null;
-                        }
-                    }
-                    // the cash rules may name the deleted account too
-                    if let Some(cash) = self
-                        .data
-                        .get_mut("settings")
-                        .and_then(|settings| settings.get_mut("cash"))
-                        .filter(|cash| cash.is_object())
-                    {
-                        if cash["sweepTo"].as_str() == Some(pending_uuid.as_str()) {
-                            cash["sweepTo"] = Value::Null;
-                        }
-                        if let Some(order) =
-                            cash.get_mut("shortfallOrder").and_then(Value::as_array_mut)
-                        {
-                            order.retain(|id| id.as_str() != Some(pending_uuid.as_str()));
-                        }
-                    }
+                    crate::analyze::detach_account(&mut self.data, &pending_uuid);
                     self.confirm_delete = None;
                     self.selected = Page::Dashboard;
                     self.dirty = true;
@@ -711,6 +733,7 @@ impl eframe::App for FpApp {
                             Page::Dashboard => crate::dashboard::show(self, ui),
                             Page::CashFlow => crate::cashflow::show(self, ui),
                             Page::Checks => crate::checks::show(self, ui),
+                            Page::YearlyUpdate => crate::upkeep::show(self, ui),
                             Page::Figures => crate::checks::show_figures(ui),
                             Page::Settings => crate::settings_view::show(self, ui),
                             Page::Account(uuid) => {
@@ -892,7 +915,14 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        let mut pages = vec![Page::Settings, Page::Dashboard];
+        let mut pages = vec![
+            Page::Settings,
+            Page::Dashboard,
+            Page::CashFlow,
+            Page::Checks,
+            Page::YearlyUpdate,
+            Page::Figures,
+        ];
         pages.extend(uuids.into_iter().map(Page::Account));
         for page in pages {
             harness.state_mut().selected = page.clone();

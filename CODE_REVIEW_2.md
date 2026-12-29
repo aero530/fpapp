@@ -8,14 +8,14 @@ Nothing was fixed when this review was written. The findings and features have s
 
 ## Status
 
-**Findings.** All 36 were addressed except the two below.
+**Findings.** All 36 have been addressed.
 
 | Finding | State |
 |---|---|
 | E1-E11, E13, E14 | Fixed. E6 through the home purchase and sale fields (N5). In E13, "contributions earn nothing in the year they are made" and "a survivor receives nothing extra until their own benefit has started" remain as documented simplifications. |
-| E12 | **Not done.** Contribution limits still apply to each account, not to each person across their accounts. The manual now says so. |
+| E12 | Fixed in a follow-up: a limit can be shared across one person's 401(k)-type accounts or IRAs (`limitShared`), and the Checks page points out a person with several accounts each on its own limit. Contributions are still allowed in years with no earned income. |
 | S1-S3, S5 | Fixed. S5: fewer than ten years of earnings gives no benefit; every chosen Income account still counts as covered wages. |
-| S4 | **Not done.** Work after claiming does not raise the benefit. |
+| S4 | Fixed in a follow-up: an estimate is worked out again each year its owner has earnings after claiming. |
 | S6 | Spot-checked against IRS and CMS publications on 2026-12-28: the tax tables, standard and age-65 deductions, 401(k), IRA and HSA limits, the 2025-2027 taxable maximum and the Medicare premiums all agree, and 2027 limits were added. The market history now uses the NYU Stern (Damodaran) table. **Not re-checked:** the wage index and the taxable maximum before 2025, because ssa.gov refuses automated reads. All are listed on the Built-in Figures page with year and source. |
 | U1-U16 | Fixed. U2 and U16 were fixed from reading the code and have still not been exercised in a browser or the running app. |
 
@@ -24,16 +24,15 @@ Nothing was fixed when this review was written. The findings and features have s
 | Feature | Left out |
 |---|---|
 | N3 | State tax is one flat rate, not brackets. Payroll tax treats every Income account as wages. |
-| N4 | The temporary 2025-2028 extra deduction for those over 65. |
-| N5 | Renting is left to an Expense account. Tax on the gain from a sale. |
-| N8 | The comparison varies one person's claiming age at a time, not each pair for a couple. No break-even age. |
-| N12 | No "market drop in year one" knob; a scenario can shift returns for every year. |
+| N5 | Renting is left to an Expense account. |
 | N14 | The figures are shown on one page but still live in four source files. |
 | N16 | Only the replay-history mode. No separate stock and bond volatility, no variable inflation. |
 | N20 | Autosave and `.bak` files are desktop only. |
 | N21 | The report is a self-contained web page to print, not a PDF. |
 
-**Checks run.** 215 engine tests and 44 UI tests pass; `cargo fmt --check` and `clippy -D warnings` are clean for desktop and wasm. The new pages and forms are rendered by a test, but nothing was clicked through by hand in the desktop app or a browser.
+A follow-up round added the temporary deduction for over-65s (N4), tax on a home-sale gain (N5), the couples' claiming grid and break-even ages (N8), a market-drop scenario (N12), restoring an autosave from the sidebar (N20), the larger 401(k) catch-up at 60 to 63, the couple's threshold for the additional Medicare tax, closed accounts, the Yearly Update page, balance estimates and rollovers.
+
+**Checks run.** 224 engine tests and 52 UI tests pass; `cargo fmt --check` and `clippy -D warnings` are clean for desktop and wasm. The new pages and forms are rendered by a test, but nothing was clicked through by hand in the desktop app or a browser.
 
 ---
 

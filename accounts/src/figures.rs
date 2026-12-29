@@ -19,6 +19,8 @@ pub struct RetirementLimits {
     pub workplace: f64,
     /// Extra allowed from age 50
     pub workplace_catch_up: f64,
+    /// Extra allowed at ages 60 to 63, in place of the age-50 amount
+    pub workplace_catch_up_60_63: f64,
     /// Traditional and Roth IRA limit
     pub ira: f64,
     /// Extra allowed from age 50
@@ -30,6 +32,7 @@ const RETIREMENT_LIMITS: &[RetirementLimits] = &[
         year: 2025,
         workplace: 23500.0,
         workplace_catch_up: 7500.0,
+        workplace_catch_up_60_63: 11250.0,
         ira: 7000.0,
         ira_catch_up: 1000.0,
     },
@@ -37,6 +40,7 @@ const RETIREMENT_LIMITS: &[RetirementLimits] = &[
         year: 2026,
         workplace: 24500.0,
         workplace_catch_up: 8000.0,
+        workplace_catch_up_60_63: 11250.0,
         ira: 7500.0,
         ira_catch_up: 1100.0,
     },
@@ -44,6 +48,7 @@ const RETIREMENT_LIMITS: &[RetirementLimits] = &[
         year: 2027,
         workplace: 25500.0,
         workplace_catch_up: 8500.0,
+        workplace_catch_up_60_63: 11750.0,
         ira: 7500.0,
         ira_catch_up: 1100.0,
     },
@@ -64,17 +69,34 @@ pub const SOCIAL_SECURITY_TAX_RATE: f64 = 0.062;
 pub const MEDICARE_TAX_RATE: f64 = 0.0145;
 /// Additional Medicare tax on wages above the threshold
 pub const ADDITIONAL_MEDICARE_RATE: f64 = 0.009;
-/// Wages above which an employer withholds the additional Medicare tax.
-/// Set by law and not indexed.
+/// Wages above which the additional Medicare tax is owed: by a single
+/// filer, and by a couple filing jointly on their combined wages.  Set by
+/// law and not indexed.
 pub const ADDITIONAL_MEDICARE_THRESHOLD: f64 = 200_000.0;
+pub const ADDITIONAL_MEDICARE_THRESHOLD_JOINT: f64 = 250_000.0;
 
-/// Payroll tax an employee pays on a year's wages
+/// Social Security and Medicare tax one employee pays on a year's wages.
+/// The additional Medicare tax is worked out for the household
+/// (`Settings::additional_medicare_tax`), since its threshold depends on
+/// how the household files.
 pub fn payroll_tax(wages: f64, taxable_maximum: f64) -> f64 {
     let wages = wages.max(0_f64);
-    SOCIAL_SECURITY_TAX_RATE * wages.min(taxable_maximum)
-        + MEDICARE_TAX_RATE * wages
-        + ADDITIONAL_MEDICARE_RATE * (wages - ADDITIONAL_MEDICARE_THRESHOLD).max(0_f64)
+    SOCIAL_SECURITY_TAX_RATE * wages.min(taxable_maximum) + MEDICARE_TAX_RATE * wages
 }
+
+/// The temporary deduction for each person aged 65 or over, the tax years
+/// it applies to, the share of income above the threshold that reduces it,
+/// and the thresholds.  Public Law 119-21; not indexed.
+pub const SENIOR_BONUS: f64 = 6_000.0;
+pub const SENIOR_BONUS_YEARS: std::ops::RangeInclusive<u32> = 2025..=2028;
+pub const SENIOR_BONUS_PHASE_OUT: f64 = 0.06;
+pub const SENIOR_BONUS_THRESHOLD_SINGLE: f64 = 75_000.0;
+pub const SENIOR_BONUS_THRESHOLD_JOINT: f64 = 150_000.0;
+
+/// Gain on the sale of a main home that is left out of income (Internal
+/// Revenue Code section 121; not indexed)
+pub const HOME_SALE_EXCLUSION_SINGLE: f64 = 250_000.0;
+pub const HOME_SALE_EXCLUSION_JOINT: f64 = 500_000.0;
 
 /// The year the Medicare figures below are for
 pub const MEDICARE_YEAR: u32 = 2027;
@@ -253,6 +275,10 @@ pub fn built_in_figures() -> Vec<FigureSet> {
                     "401(k) / 403(b) catch-up from 50".into(),
                     dollars(limits.workplace_catch_up),
                 ),
+                (
+                    "401(k) / 403(b) catch-up at 60 to 63".into(),
+                    dollars(limits.workplace_catch_up_60_63),
+                ),
                 ("IRA limit".into(), dollars(limits.ira)),
                 ("IRA catch-up from 50".into(), dollars(limits.ira_catch_up)),
             ],
@@ -292,10 +318,45 @@ pub fn built_in_figures() -> Vec<FigureSet> {
             ),
             (
                 format!(
-                    "Additional Medicare above {}",
-                    dollars(ADDITIONAL_MEDICARE_THRESHOLD)
+                    "Additional Medicare above {} ({} for a couple's combined wages)",
+                    dollars(ADDITIONAL_MEDICARE_THRESHOLD),
+                    dollars(ADDITIONAL_MEDICARE_THRESHOLD_JOINT)
                 ),
                 format!("{:.1}%", ADDITIONAL_MEDICARE_RATE * 100.0),
+            ),
+        ],
+    });
+    sets.push(FigureSet {
+        name: "Temporary deduction for people aged 65 or over".into(),
+        years: format!(
+            "{}-{}",
+            SENIOR_BONUS_YEARS.start(),
+            SENIOR_BONUS_YEARS.end()
+        ),
+        source: "Public Law 119-21 (2025); not indexed".into(),
+        beyond: "Not applied in other years, or with your own tax figures".into(),
+        rows: vec![
+            ("Deduction, each person".into(), dollars(SENIOR_BONUS)),
+            (
+                format!(
+                    "Reduced by, of income above {} single / {} joint",
+                    dollars(SENIOR_BONUS_THRESHOLD_SINGLE),
+                    dollars(SENIOR_BONUS_THRESHOLD_JOINT)
+                ),
+                format!("{:.0}%", SENIOR_BONUS_PHASE_OUT * 100.0),
+            ),
+        ],
+    });
+    sets.push(FigureSet {
+        name: "Home sale: gain left out of income".into(),
+        years: "current law".into(),
+        source: "Internal Revenue Code section 121; not indexed".into(),
+        beyond: "Gain above this is taxed as a capital gain in the year of the sale".into(),
+        rows: vec![
+            ("Single".into(), dollars(HOME_SALE_EXCLUSION_SINGLE)),
+            (
+                "Married filing jointly".into(),
+                dollars(HOME_SALE_EXCLUSION_JOINT),
             ),
         ],
     });
@@ -360,12 +421,8 @@ mod tests {
     #[test]
     fn payroll_tax_stops_at_the_taxable_maximum() {
         assert_approx_eq!(f64, payroll_tax(100_000.0, 176_100.0), 7650.0);
-        // 6.2% of 176,100 + 1.45% of 300,000 + 0.9% of 100,000
-        assert_approx_eq!(
-            f64,
-            payroll_tax(300_000.0, 176_100.0),
-            10918.2 + 4350.0 + 900.0
-        );
+        // 6.2% of 176,100 + 1.45% of 300,000
+        assert_approx_eq!(f64, payroll_tax(300_000.0, 176_100.0), 10918.2 + 4350.0);
         assert_eq!(payroll_tax(-5.0, 176_100.0), 0.0);
     }
 

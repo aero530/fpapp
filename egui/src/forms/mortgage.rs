@@ -76,7 +76,7 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
         ui.label("");
         let mut selling = !a["saleYear"].is_null();
         if ui.checkbox(&mut selling, "Sell the home")
-            .on_hover_text("In the sale year the home is sold at its value then: the selling costs and what is still owed come out, the rest arrives as cash, and the mortgage, escrow and insurance stop. Add an Expense for rent or put the cash toward another Mortgage account to model what comes next. Tax on the gain is not worked out.")
+            .on_hover_text("In the sale year the home is sold at its value then: the selling costs and what is still owed come out, the rest arrives as cash, and the mortgage, escrow and insurance stop. Add an Expense for rent or put the cash toward another Mortgage account to model what comes next. Gain above the amount the law leaves out for a main home ($250,000, or $500,000 for a couple) is taxed as a capital gain.")
             .changed()
         {
             a["saleYear"] = if selling { json!("yearRetire") } else { Value::Null };
@@ -95,6 +95,9 @@ pub(super) fn show(ui: &mut egui::Ui, a: &mut Value, uuid: &str) -> bool {
             if a["sellingCosts"].as_f64().is_some_and(|p| p > 100.0) {
                 a["sellingCosts"] = json!(100.0);
             }
+            ui.end_row();
+            c |= widgets::f64_field(ui, "  What The Home Cost ($):", a, "purchasePrice", 5000.0,
+                "The price paid plus improvements, in the dollars paid: the gain on the sale is measured from it. Leave at 0 to count only the rise in value from the plan's first year (or from the Start Year, for a home bought during the plan).");
             ui.end_row();
         }
         c |= widgets::notes_field(ui, a);

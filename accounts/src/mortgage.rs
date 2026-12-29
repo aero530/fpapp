@@ -69,6 +69,12 @@ pub struct Mortgage {
     /// Cost of selling as a percent of the sale price (agents, fees)
     #[serde(default = "default_selling_costs")]
     selling_costs: f64,
+    /// What the home cost, with improvements, in the dollars paid: the
+    /// basis for the gain when it is sold.  None uses the home's value in
+    /// the year the mortgage starts (for a home bought during the plan) or
+    /// at year_start (for one already owned).
+    #[serde(default)]
+    purchase_price: Option<f64>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -208,14 +214,26 @@ impl Account for Mortgage {
         let opening_balance = self.analysis.value.get(year).unwrap();
 
         // Sold: the proceeds pay the selling costs and what is still owed,
-        // and the rest arrives as cash.  Nothing is paid from then on.  (Any
-        // tax on the gain is not worked out: most of it is usually excluded.)
+        // and the rest arrives as cash.  Nothing is paid from then on.  The
+        // gain over what the home cost, beyond the amount the law leaves
+        // out for a main home, is a capital gain.
         if let Some(sold_in) = self.sold_in
             && year >= sold_in
         {
-            let proceeds = if year == sold_in && year >= year_out.start {
-                self.home_value_in(year, settings) * (1_f64 - self.selling_costs / 100_f64)
-                    - opening_balance
+            let selling = year == sold_in && year >= year_out.start;
+            let after_costs =
+                self.home_value_in(year, settings) * (1_f64 - self.selling_costs / 100_f64);
+            let proceeds = if selling {
+                after_costs - opening_balance
+            } else {
+                0_f64
+            };
+            let taxable_gain = if selling {
+                let paid = self.purchase_price.filter(|price| *price > 0_f64);
+                let basis = paid.unwrap_or_else(|| {
+                    self.home_value_in(year_out.start.max(settings.year_start()), settings)
+                });
+                (after_costs - basis - settings.home_sale_exclusion(year)).max(0_f64)
             } else {
                 0_f64
             };
@@ -229,6 +247,7 @@ impl Account for Mortgage {
             return Ok(YearlyImpact {
                 income: proceeds.max(0_f64),
                 expense: (-proceeds).max(0_f64),
+                capital_gains: taxable_gain,
                 ..Default::default()
             });
         }
@@ -348,6 +367,7 @@ mod tests {
             closing_costs: 0.0,
             sale_year: None,
             selling_costs: 6.0,
+            purchase_price: None,
             sold_in: None,
             notes: None,
             analysis: LoanTables::default(),
@@ -565,5 +585,27 @@ mod tests {
         );
         // still owned long after the mortgage ends
         assert!(account.home_value(2060, &settings).unwrap() > 161051.0);
+    }
+
+    #[test]
+    fn a_sale_taxes_the_gain_above_the_exclusion() {
+        let settings = level_settings();
+        let totals = YearlyTotals::new();
+        let sell = |purchase_price: Option<f64>| {
+            let mut account = test_account(40000.0);
+            account.home_value = 1_000_000.0;
+            account.purchase_price = purchase_price;
+            account.sale_year = Some(YearInput::ConstantInt(2001));
+            account.init(None, &settings).unwrap();
+            account.simulate(2000, &totals, &settings, None).unwrap();
+            account.simulate(2001, &totals, &settings, None).unwrap()
+        };
+        // 940,000 after costs, less the 300,000 paid and the 250,000 a
+        // single filer leaves out
+        assert_approx_eq!(f64, sell(Some(300_000.0)).capital_gains, 390_000.0);
+        // with no price given the basis is today's value: no gain
+        assert_approx_eq!(f64, sell(None).capital_gains, 0.0);
+        // a small gain is excluded altogether
+        assert_approx_eq!(f64, sell(Some(800_000.0)).capital_gains, 0.0);
     }
 }

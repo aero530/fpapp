@@ -35,6 +35,10 @@ pub struct YearlyImpact {
     pub education_expense: f64,
     /// Tax penalties (such as the 10% on early retirement withdrawals)
     pub penalty: f64,
+    /// A contribution that counts against a limit its owner's accounts
+    /// share: the slot (see `LimitGroup::slot`) and the amount
+    #[serde(skip)]
+    pub limited_contribution: Option<(u8, f64)>,
 }
 
 /// Set of YearlyTotal tracked over multiple years
@@ -102,6 +106,9 @@ pub struct YearlyTotals {
     pub home_value: Table,
     /// cash + savings + hsa + college + homes - debt
     pub net_worth: Table,
+    /// Contributions made so far against each shared limit, by (year, slot)
+    #[serde(skip)]
+    limit_used: std::collections::BTreeMap<(u32, u8), f64>,
 }
 
 /// Headline results of a projection
@@ -209,6 +216,9 @@ impl YearlyTotals {
                         .update(year, update.education_expense);
                 }
                 self.penalty.update(year, update.penalty);
+                if let Some((slot, amount)) = update.limited_contribution {
+                    *self.limit_used.entry((year, slot)).or_default() += amount;
+                }
             }
             false => {
                 error!("Updating a year that does not exist.  Previous values not pulled forward");
@@ -350,6 +360,14 @@ impl YearlyTotals {
             self.ordinary_before_ssa(year),
             self.capital_gains.get(year).unwrap_or_default(),
         )
+    }
+    /// What has been contributed so far in `year` against the shared limit
+    /// in `slot`
+    pub fn get_limit_used(&self, year: u32, slot: u8) -> f64 {
+        self.limit_used
+            .get(&(year, slot))
+            .copied()
+            .unwrap_or_default()
     }
     /// Add a penalty charged at settlement.  Call before the withdrawal that
     /// caused it is recorded, so the tax worked out then includes it.

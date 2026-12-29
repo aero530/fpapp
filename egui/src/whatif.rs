@@ -22,6 +22,34 @@ pub struct ClaimRow {
     pub end_net_worth: f64,
     /// Whether cash ever runs out
     pub funded: bool,
+    /// The owner's age from which claiming at this age has paid more in
+    /// total (today's dollars) than claiming at 62.  None for 62 itself and
+    /// when the plan ends first.
+    pub break_even_age: Option<u32>,
+}
+
+/// The birth year of the owner of account `uuid`
+fn owner_year_born(data: &Value, uuid: &str) -> u32 {
+    let settings = &data["settings"];
+    let born = if data["accounts"][uuid]["owner"].as_str() == Some("spouse") {
+        settings["spouse"]["yearBorn"]
+            .as_u64()
+            .or(settings["yearBorn"].as_u64())
+    } else {
+        settings["yearBorn"].as_u64()
+    };
+    born.unwrap_or_default() as u32
+}
+
+/// The plan with the Social Security account `uuid` claimed at `age`
+fn claimed_at(data: &Value, uuid: &str, age: u32) -> Value {
+    let mut plan = data.clone();
+    let account = &mut plan["accounts"][uuid];
+    account["claimAge"] = json!(age);
+    if account["fullRetirementAge"].is_null() {
+        account["fullRetirementAge"] = json!(67.0);
+    }
+    plan
 }
 
 /// Run the plan once for each claiming age from 62 to 70 on the Social
@@ -31,15 +59,24 @@ pub fn claiming_comparison(data: &Value, uuid: &str) -> Result<Vec<ClaimRow>, St
         return Err(String::from("not a Social Security account"));
     }
     let deflator = Deflator::new(&data["settings"], true);
+    let year_born = owner_year_born(data, uuid);
     let mut rows = Vec::new();
+    // running totals of the household's benefits, year by year, per age
+    let mut running: Vec<Vec<(u32, f64)>> = Vec::new();
     for age in 62..=70_u32 {
-        let mut plan = data.clone();
-        let account = &mut plan["accounts"][uuid];
-        account["claimAge"] = json!(age);
-        if account["fullRetirementAge"].is_null() {
-            account["fullRetirementAge"] = json!(67.0);
-        }
+        let plan = claimed_at(data, uuid, age);
         let (plots, totals) = run_analysis(&plan)?;
+        let mut sum = 0.0;
+        running.push(
+            totals
+                .ssa_benefit
+                .iter()
+                .map(|(year, value)| {
+                    sum += deflator.apply(year, value);
+                    (year, sum)
+                })
+                .collect(),
+        );
         let real_sum = |table: &accounts::Table| -> f64 {
             table
                 .iter()
@@ -65,9 +102,93 @@ pub fn claiming_comparison(data: &Value, uuid: &str) -> Result<Vec<ClaimRow>, St
             lifetime_benefits: real_sum(&totals.ssa_benefit),
             end_net_worth: deflator.apply(summary.end_year, summary.end_net_worth),
             funded: summary.is_funded(),
+            break_even_age: None,
         });
     }
+    // against claiming at 62: the first year the later claim is ahead
+    let (earliest, later) = running.split_at(1);
+    for (row, totals) in rows.iter_mut().skip(1).zip(later) {
+        row.break_even_age = totals
+            .iter()
+            .zip(&earliest[0])
+            .find(|((_, own), (_, early))| *own > 0.0 && own >= early)
+            .map(|((year, _), _)| year.saturating_sub(year_born));
+    }
     Ok(rows)
+}
+
+/// The plan's end results for one pair of claiming ages
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClaimCell {
+    /// Net worth at the end of the plan, in today's dollars
+    pub end_net_worth: f64,
+    pub funded: bool,
+}
+
+/// Every pair of claiming ages for a couple: `cells[a][b]` has the first
+/// account claimed at 62 + a and the second at 62 + b
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimGrid {
+    pub first_name: String,
+    pub second_name: String,
+    pub second_uuid: String,
+    pub cells: Vec<Vec<ClaimCell>>,
+}
+
+impl ClaimGrid {
+    /// The pair of ages that leaves the most at the end, preferring pairs
+    /// in which the money lasts
+    pub fn best(&self) -> Option<(u32, u32)> {
+        let mut best: Option<((u32, u32), ClaimCell)> = None;
+        for (a, row) in self.cells.iter().enumerate() {
+            for (b, cell) in row.iter().enumerate() {
+                let better = best.is_none_or(|(_, held)| {
+                    (cell.funded, cell.end_net_worth) > (held.funded, held.end_net_worth)
+                });
+                if better {
+                    best = Some(((62 + a as u32, 62 + b as u32), *cell));
+                }
+            }
+        }
+        best.map(|(ages, _)| ages)
+    }
+}
+
+/// Run the plan for every pair of claiming ages on two Social Security
+/// accounts (81 runs), leaving everything else as it is
+pub fn claiming_grid(data: &Value, first: &str, second: &str) -> Result<ClaimGrid, String> {
+    for uuid in [first, second] {
+        if data["accounts"][uuid]["type"].as_str() != Some("ssa") {
+            return Err(String::from("not a Social Security account"));
+        }
+    }
+    let deflator = Deflator::new(&data["settings"], true);
+    let name = |uuid: &str| {
+        data["accounts"][uuid]["name"]
+            .as_str()
+            .unwrap_or("Unnamed")
+            .to_string()
+    };
+    let mut cells = Vec::new();
+    for first_age in 62..=70_u32 {
+        let with_first = claimed_at(data, first, first_age);
+        let mut row = Vec::new();
+        for second_age in 62..=70_u32 {
+            let plan = claimed_at(&with_first, second, second_age);
+            let summary = run_analysis(&plan)?.1.summary();
+            row.push(ClaimCell {
+                end_net_worth: deflator.apply(summary.end_year, summary.end_net_worth),
+                funded: summary.is_funded(),
+            });
+        }
+        cells.push(row);
+    }
+    Ok(ClaimGrid {
+        first_name: name(first),
+        second_name: name(second),
+        second_uuid: second.to_string(),
+        cells,
+    })
 }
 
 /// The age, among rows, that leaves the most at the end of the plan
@@ -284,7 +405,9 @@ pub fn new_scenario(index: usize) -> Value {
         "spendingPercent": 100.0,
         "returnShift": 0.0,
         "inflationShift": 0.0,
-        "ssaCutPercent": 0.0
+        "ssaCutPercent": 0.0,
+        "marketDropPercent": 0.0,
+        "marketDropYear": null
     })
 }
 
@@ -320,6 +443,16 @@ pub fn apply_scenario(data: &Value, scenario: &Value) -> Value {
                 account["yearlyReturn"] = json!((value + shift).max(-99.0));
             }
         }
+    }
+    let drop = scenario["marketDropPercent"].as_f64().unwrap_or(0.0);
+    if drop > 0.0 {
+        // with no year given: the year the first person retires, when a
+        // fall does the most harm
+        let year = scenario["marketDropYear"].as_u64().unwrap_or_else(|| {
+            let settings = &plan["settings"];
+            settings["yearBorn"].as_u64().unwrap_or(0) + settings["ageRetire"].as_u64().unwrap_or(0)
+        });
+        plan["settings"]["marketDrop"] = json!({ "year": year, "percent": drop.min(99.0) });
     }
     let cut = scenario["ssaCutPercent"].as_f64().unwrap_or(0.0);
     if cut > 0.0 {
@@ -464,6 +597,67 @@ mod tests {
         );
         assert!(best_claim_age(&rows).is_some());
         assert!(claiming_comparison(&plan, "nope").is_err());
+        // waiting takes years to catch up with claiming at 62, and the
+        // longer the wait the later that is
+        assert_eq!(rows[0].break_even_age, None);
+        let ages: Vec<u32> = rows[1..]
+            .iter()
+            .filter_map(|row| row.break_even_age)
+            .collect();
+        assert_eq!(ages.len(), 8);
+        assert!(ages[0] > 63 && ages.windows(2).all(|pair| pair[1] >= pair[0]));
+    }
+
+    #[test]
+    fn a_couple_can_compare_every_pair_of_claiming_ages() {
+        let plan = sample();
+        let (alex, jordan) = (
+            "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3",
+            "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5",
+        );
+        let grid = claiming_grid(&plan, alex, jordan).unwrap();
+        assert_eq!(grid.cells.len(), 9);
+        assert!(grid.cells.iter().all(|row| row.len() == 9));
+        let (first, second) = grid.best().unwrap();
+        let best = grid.cells[(first - 62) as usize][(second - 62) as usize];
+        assert!(
+            grid.cells
+                .iter()
+                .flatten()
+                .all(|cell| !cell.funded || cell.end_net_worth <= best.end_net_worth)
+        );
+        // the cell for the ages in a one-person comparison agrees with it
+        let rows = claiming_comparison(&plan, alex).unwrap();
+        let jordan_age = plan["accounts"][jordan]["claimAge"].as_u64().unwrap() as usize;
+        assert!(
+            (grid.cells[3][jordan_age - 62].end_net_worth - rows[3].end_net_worth).abs() < 0.01
+        );
+        assert!(claiming_grid(&plan, alex, "nope").is_err());
+    }
+
+    #[test]
+    fn a_market_drop_scenario_falls_in_the_retirement_year_unless_told() {
+        let plan = sample();
+        let dropped = apply_scenario(&plan, &json!({ "marketDropPercent": 40.0 }));
+        // Alex, born 1985, retires at 65
+        assert_eq!(
+            dropped["settings"]["marketDrop"],
+            json!({ "year": 2050, "percent": 40.0 })
+        );
+        let chosen = apply_scenario(
+            &plan,
+            &json!({ "marketDropPercent": 40.0, "marketDropYear": 2030 }),
+        );
+        assert_eq!(chosen["settings"]["marketDrop"]["year"], json!(2030));
+        let end = |plan: &Value| run_analysis(plan).unwrap().1.summary().end_net_worth;
+        assert!(end(&dropped) < end(&plan));
+        // no drop: nothing is written
+        let none = apply_scenario(&plan, &json!({ "marketDropPercent": 0.0 }));
+        assert!(
+            none["settings"]
+                .get("marketDrop")
+                .is_none_or(Value::is_null)
+        );
     }
 
     #[test]

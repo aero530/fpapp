@@ -622,6 +622,8 @@ pub(super) fn extras(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str, a: &mut Val
                         ui.strong("All benefits over the plan");
                         ui.strong("Net worth at the end");
                         ui.strong("Money lasts?");
+                        ui.strong("Ahead of 62 from age")
+                            .on_hover_text("The age from which claiming then has paid more in total than claiming at 62");
                         ui.strong("");
                         ui.end_row();
                         for row in rows {
@@ -635,6 +637,11 @@ pub(super) fn extras(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str, a: &mut Val
                             } else {
                                 ui.colored_label(bad, "No");
                             }
+                            match row.break_even_age {
+                                Some(age) => ui.label(age.to_string()),
+                                None if row.age == 62 => ui.weak("-"),
+                                None => ui.weak("not in this plan"),
+                            };
                             if Some(row.age) == current {
                                 ui.weak("in the plan");
                             } else if ui
@@ -658,6 +665,96 @@ pub(super) fn extras(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str, a: &mut Val
                     c = true;
                 }
             });
+    }
+
+    // A couple: every pair of claiming ages
+    let spouse_uuid = a["spouseLink"]
+        .as_str()
+        .filter(|other| app.data["accounts"][*other]["type"].as_str() == Some("ssa"))
+        .map(String::from);
+    if source != "off"
+        && let Some(spouse_uuid) = spouse_uuid
+    {
+        ui.add_space(8.0);
+        let mut pair = None;
+        egui::CollapsingHeader::new("Compare both claiming ages")
+            .id_salt(format!("ssa_claim_pair_{}", uuid))
+            .show(ui, |ui| {
+                ui.label(
+                    "Runs the whole plan for every pair of claiming ages on this benefit and the spouse's (81 runs), leaving everything else as it is.",
+                );
+                if ui.button("Compare both").clicked() {
+                    app.run_claiming_grid(uuid, &spouse_uuid);
+                }
+                let Some((_, grid)) = app
+                    .claim_grid
+                    .as_ref()
+                    .filter(|(for_uuid, grid)| for_uuid == uuid && grid.second_uuid == spouse_uuid)
+                else {
+                    return;
+                };
+                let best = grid.best();
+                let bad = egui::Color32::from_rgb(220, 60, 60);
+                let good = egui::Color32::from_rgb(60, 160, 90);
+                ui.add_space(4.0);
+                ui.weak(format!(
+                    "Net worth at the end of the plan, in thousands of today's dollars. Rows: {} claims at. Columns: {} claims at.",
+                    grid.first_name, grid.second_name
+                ));
+                egui::Grid::new(format!("ssa_claim_pair_grid_{}", uuid))
+                    .striped(true)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("");
+                        for age in 62..=70 {
+                            ui.strong(age.to_string());
+                        }
+                        ui.end_row();
+                        for (row, cells) in grid.cells.iter().enumerate() {
+                            let first_age = 62 + row as u32;
+                            ui.strong(first_age.to_string());
+                            for (column, cell) in cells.iter().enumerate() {
+                                let text = format!("{:.0}", cell.end_net_worth / 1000.0);
+                                if Some((first_age, 62 + column as u32)) == best {
+                                    ui.colored_label(good, format!("{} ★", text));
+                                } else if cell.funded {
+                                    ui.label(text);
+                                } else {
+                                    ui.colored_label(bad, text)
+                                        .on_hover_text("The money runs out with these ages");
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some((first_age, second_age)) = best {
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "★ leaves the most: {} at {} and {} at {}.",
+                            grid.first_name, first_age, grid.second_name, second_age
+                        ));
+                        if ui
+                            .small_button("Use both")
+                            .on_hover_text("Set these claiming ages on the two accounts")
+                            .clicked()
+                        {
+                            pair = Some((first_age, second_age));
+                        }
+                    });
+                }
+            });
+        if let Some((first_age, second_age)) = pair {
+            a["claimAge"] = json!(first_age);
+            if a["fullRetirementAge"].is_null() {
+                a["fullRetirementAge"] = json!(67.0);
+            }
+            let spouse = &mut app.data["accounts"][spouse_uuid.as_str()];
+            spouse["claimAge"] = json!(second_age);
+            if spouse["fullRetirementAge"].is_null() {
+                spouse["fullRetirementAge"] = json!(67.0);
+            }
+            c = true;
+        }
     }
     c
 }

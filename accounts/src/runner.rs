@@ -86,6 +86,7 @@ pub(crate) fn run_with(
             let growth = data.settings.wage_growth();
             let maximum = ssa_estimate::taxable_maximum(year, growth);
             let mut tax = 0_f64;
+            let mut household_wages = 0_f64;
             for owner in [Owner::Primary, Owner::Spouse] {
                 let wages: f64 = account_order
                     .iter()
@@ -96,7 +97,9 @@ pub(crate) fn run_with(
                     .filter_map(|account| account.earnings_in(year, &data.settings))
                     .sum();
                 tax += figures::payroll_tax(wages, maximum);
+                household_wages += wages.max(0_f64);
             }
+            tax += data.settings.additional_medicare_tax(year, household_wages);
             yearly_totals.set_payroll_tax(year, tax);
         }
 
@@ -1875,5 +1878,107 @@ mod tests {
         assert_approx_eq!(f64, totals.penalty.get(2020).unwrap(), 1000.0);
         assert_approx_eq!(f64, totals.tax_burden.get(2020).unwrap(), 3000.0);
         assert_approx_eq!(f64, totals.net.get(2020).unwrap(), 7000.0);
+    }
+
+    /// A retirement account paying in `contribution` a year, with extra fields
+    fn contributing_json(name: &str, contribution: f64, extra: &str) -> String {
+        format!(
+            r#""{name}": {{
+                "type": "retirement", "name": "{name}", "table": {{}},
+                "contributions": null, "earnings": null, "withdrawals": null,
+                "employerContributions": null, "incomeLink": null, "matching": null,
+                "startIn": 2020, "endIn": 2030, "startOut": 2031, "endOut": 2031,
+                "contributionValue": {contribution}, "contributionType": "fixed",
+                "yearlyReturn": 0.0, "withdrawalType": "other",
+                "withdrawalValue": 0.0, "taxStatus": "{ROTH}", {extra} "notes": null
+            }}"#
+        )
+    }
+
+    #[test]
+    fn a_shared_limit_caps_one_persons_accounts_together() {
+        let limit = r#""contributionLimit": 20000, "catchUp": 0, "limitShared": "workplace","#;
+        let accounts = format!(
+            "{},{},{},{}",
+            income_json("job", 100000.0),
+            contributing_json("a first", 15000.0, limit),
+            contributing_json("b second", 15000.0, limit),
+            // an IRA has its own limit, and a spouse their own
+            contributing_json(
+                "c ira",
+                6000.0,
+                r#""contributionLimit": 7000, "catchUp": 0, "limitShared": "ira","#
+            ),
+        );
+        let totals = run_totals(&accounts);
+        // 15,000 + the 5,000 left under the shared limit + 6,000
+        assert_approx_eq!(f64, totals.expense.get(2020).unwrap(), 26000.0);
+        assert_approx_eq!(f64, totals.expense.get(2025).unwrap(), 26000.0);
+
+        // each on its own limit: both pay in full
+        let own = r#""contributionLimit": 20000, "catchUp": 0,"#;
+        let accounts = format!(
+            "{},{},{}",
+            income_json("job", 100000.0),
+            contributing_json("a first", 15000.0, own),
+            contributing_json("b second", 15000.0, own),
+        );
+        assert_approx_eq!(
+            f64,
+            run_totals(&accounts).expense.get(2020).unwrap(),
+            30000.0
+        );
+    }
+
+    #[test]
+    fn the_larger_catch_up_applies_at_60_to_63() {
+        let accounts = format!(
+            "{},{}",
+            income_json("job", 100000.0),
+            contributing_json(
+                "plan",
+                40000.0,
+                r#""contributionLimit": 20000, "catchUp": 5000, "catchUp6063": 9000,"#
+            ),
+        );
+        let mut data = user_data(&accounts);
+        data.settings.year_born = 1959; // 61 in 2020
+        data.settings.age_retire = 68;
+        data.settings.age_die = 70;
+        let totals = crate::run(data).unwrap().1;
+        assert_approx_eq!(f64, totals.expense.get(2020).unwrap(), 29000.0);
+        assert_approx_eq!(f64, totals.expense.get(2022).unwrap(), 29000.0);
+        // 64 and over: back to the ordinary catch-up
+        assert_approx_eq!(f64, totals.expense.get(2023).unwrap(), 25000.0);
+    }
+
+    #[test]
+    fn a_couple_pays_additional_medicare_tax_on_combined_wages() {
+        let accounts = format!(
+            "{},{}",
+            income_json("mine", 180000.0),
+            income_json("theirs", 180000.0).replace(
+                r#""type": "income","#,
+                r#""type": "income", "owner": "spouse","#
+            ),
+        );
+        let mut data = user_data(&accounts);
+        data.settings.payroll_tax = true;
+        data.settings.filing_status = crate::FilingStatus::MarriedJoint;
+        data.settings.spouse = Some(crate::inputs::Person {
+            year_born: 1980,
+            age_retire: 45,
+            age_die: 50,
+        });
+        let totals = crate::run(data).unwrap().1;
+        let maximum = crate::ssa_estimate::taxable_maximum(2020, 0.01);
+        // neither is over 200,000 alone; together they are 110,000 over 250,000
+        let each = crate::figures::payroll_tax(180000.0, maximum);
+        assert_approx_eq!(
+            f64,
+            totals.payroll_tax.get(2020).unwrap(),
+            2.0 * each + 0.009 * 110000.0,
+            epsilon = 0.01
+        );
     }
 }

@@ -25,6 +25,34 @@ pub struct Conversion {
     pub end: YearInput,
 }
 
+/// A contribution limit that one person's accounts share
+#[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitGroup {
+    /// 401(k), 403(b) and similar workplace plans
+    Workplace,
+    /// Traditional and Roth IRAs
+    Ira,
+}
+
+impl LimitGroup {
+    /// Where `YearlyTotals` keeps what `owner` has contributed against this
+    /// limit so far in a year
+    fn slot(self, owner: Owner) -> u8 {
+        let group = match self {
+            LimitGroup::Workplace => 0,
+            LimitGroup::Ira => 1,
+        };
+        match owner {
+            Owner::Primary => group,
+            Owner::Spouse => group + 2,
+        }
+    }
+}
+
+/// Ages at which the larger workplace catch-up applies
+const SUPER_CATCH_UP_AGES: std::ops::RangeInclusive<u32> = 60..=63;
+
 /// Generic retirement account type applicable for 401K, Roth IRA, IRA, etc.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +103,15 @@ pub struct Retirement {
     /// Extra contribution allowed from age 50 [in today's dollars]
     #[serde(default)]
     catch_up: Option<f64>,
+    /// Extra contribution allowed at ages 60 to 63, in place of the age-50
+    /// amount (workplace plans) [in today's dollars]
+    #[serde(default)]
+    catch_up_60_63: Option<f64>,
+    /// The limit is one the owner's other accounts of the same kind share:
+    /// what they have already contributed this year counts against it.
+    /// None applies the limit to this account alone.
+    #[serde(default)]
+    limit_shared: Option<LimitGroup>,
     /// Yearly transfer to another retirement account (a Roth conversion)
     #[serde(default)]
     conversion: Option<Conversion>,
@@ -124,6 +161,9 @@ impl Account for Retirement {
         }
         if let Some(catch_up) = self.catch_up {
             require_non_negative(catch_up, "catch-up contribution")?;
+        }
+        if let Some(catch_up) = self.catch_up_60_63 {
+            require_non_negative(catch_up, "catch-up contribution at 60 to 63")?;
         }
         if self.withdrawal_type == WithdrawalOptions::EducationExpenses {
             return Err(Error::config(
@@ -267,6 +307,7 @@ impl Account for Retirement {
         let year_in = self.dates.require_in()?;
         let year_out = self.dates.require_out()?;
         let mut result = WorkingValues::default();
+        let mut limited_contribution = None;
 
         // Init value table with previous year's value; skip for pre-seeded years (table has the starting balance)
         if self.analysis.value.get(year).is_none() {
@@ -304,15 +345,24 @@ impl Account for Retirement {
             // Statutory limit on your own contributions, with the catch-up
             // allowance from age 50
             if let Some(limit) = self.contribution_limit {
-                let catch_up = if age >= rules::RETIREMENT_CATCH_UP_AGE {
-                    self.catch_up.unwrap_or_default()
-                } else {
-                    0_f64
+                let catch_up = match self.catch_up_60_63 {
+                    // (zero is "not given": it must not take the ordinary
+                    // catch-up away)
+                    Some(larger) if larger > 0_f64 && SUPER_CATCH_UP_AGES.contains(&age) => larger,
+                    _ if age >= rules::RETIREMENT_CATCH_UP_AGE => self.catch_up.unwrap_or_default(),
+                    _ => 0_f64,
                 };
-                result.contribution =
-                    result
-                        .contribution
-                        .min(fixed_with_inflation(limit + catch_up, year, settings));
+                let mut room = fixed_with_inflation(limit + catch_up, year, settings);
+                // a shared limit: less what the owner's other accounts of
+                // the same kind have already put in this year
+                if let Some(group) = self.limit_shared {
+                    let slot = group.slot(self.owner);
+                    room = (room - totals.get_limit_used(year, slot)).max(0_f64);
+                    result.contribution = result.contribution.min(room);
+                    limited_contribution = Some((slot, result.contribution));
+                } else {
+                    result.contribution = result.contribution.min(room);
+                }
             }
 
             if let Some(employer_match) = &self.matching {
@@ -464,6 +514,7 @@ impl Account for Retirement {
             capital_gains,
             income: result.withdrawal,
             penalty,
+            limited_contribution,
             ..Default::default()
         })
     }
@@ -499,6 +550,8 @@ mod tests {
             contribution_limit: None,
             catch_up: None,
             return_glide: None,
+            catch_up_60_63: None,
+            limit_shared: None,
             conversion: None,
             notes: None,
             analysis: SavingsTables::default(),

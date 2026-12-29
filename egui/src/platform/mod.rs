@@ -17,12 +17,12 @@ use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{autosave, clear_autosave, current_year, newer_autosave};
+pub use native::{autosave, clear_autosave, current_year, newer_autosave, read_autosave};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{autosave, clear_autosave, current_year, newer_autosave};
+pub use web::{autosave, clear_autosave, current_year, newer_autosave, read_autosave};
 
 /// A finished file operation.
 pub enum FileEvent {

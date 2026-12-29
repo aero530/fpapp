@@ -324,8 +324,11 @@ fn scenarios(app: &mut FpApp, ui: &mut egui::Ui) {
     let mut remove = None;
 
     // (label, field, speed, range, tooltip) for the plain number knobs
+    // a market drop with no year given falls in the year you retire
+    let drop_year = app.data["settings"]["yearBorn"].as_u64().unwrap_or(0)
+        + app.data["settings"]["ageRetire"].as_u64().unwrap_or(0);
     type Knob = (&'static str, &'static str, f64, (f64, f64), &'static str);
-    const KNOBS: [Knob; 4] = [
+    const KNOBS: [Knob; 5] = [
         (
             "Spending (%)",
             "spendingPercent",
@@ -353,6 +356,13 @@ fn scenarios(app: &mut FpApp, ui: &mut egui::Ui) {
             1.0,
             (0.0, 100.0),
             "Reduce every benefit by this much, from the benefit-cut year in Settings (2034 when none is set)",
+        ),
+        (
+            "Market drop (%)",
+            "marketDropPercent",
+            1.0,
+            (0.0, 99.0),
+            "Stocks fall this far in one year. An account expecting 7% or more takes the whole fall; one expecting less is taken to hold fewer stocks and falls in proportion.",
         ),
     ];
 
@@ -428,6 +438,21 @@ fn scenarios(app: &mut FpApp, ui: &mut egui::Ui) {
                     {
                         scenario[field] = json!(value);
                         changed = true;
+                    }
+                    if field == "marketDropPercent" && value > 0.0 {
+                        ui.label("in");
+                        let mut year = scenario["marketDropYear"].as_u64().unwrap_or(drop_year);
+                        if ui
+                            .push_id((index, "marketDropYear"), |ui| {
+                                ui.add(egui::DragValue::new(&mut year).speed(1).range(1900..=2200))
+                            })
+                            .inner
+                            .on_hover_text("The year of the fall. It starts as the year you retire, when a fall does the most harm.")
+                            .changed()
+                        {
+                            scenario["marketDropYear"] = json!(year);
+                            changed = true;
+                        }
                     }
                     ui.separator();
                 }

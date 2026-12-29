@@ -51,9 +51,10 @@ fn plan_checks(data: &Value) -> Vec<Check> {
         return checks;
     };
     let of_type = |type_key: &'static str| {
-        accounts
-            .iter()
-            .filter(move |(_, account)| account["type"].as_str() == Some(type_key))
+        // closed accounts are not part of the plan
+        accounts.iter().filter(move |(_, account)| {
+            account["type"].as_str() == Some(type_key) && !crate::upkeep::is_closed(account)
+        })
     };
     let note = |message: String, target: Option<Page>| Check {
         level: Level::Note,
@@ -86,6 +87,33 @@ fn plan_checks(data: &Value) -> Vec<Check> {
             String::from("Surplus cash is not swept into savings, so it earns nothing. Choose an account under Cash in Settings."),
             Some(Page::Settings),
         ));
+    }
+    // the federal contribution limits are per person: two accounts each
+    // on their own limit can together put in more than one person may
+    for owner in ["self", "spouse"] {
+        let mut on_own_limit: Vec<&str> = of_type("retirement")
+            .filter(|(_, account)| {
+                account["owner"].as_str().unwrap_or("self") == owner
+                    && !account["contributionLimit"].is_null()
+                    && account["limitShared"].is_null()
+                    && account["contributionValue"].as_f64().unwrap_or(0.0) > 0.0
+            })
+            .map(|(_, account)| account["name"].as_str().unwrap_or("Unnamed"))
+            .collect();
+        on_own_limit.sort_unstable();
+        if on_own_limit.len() > 1 {
+            checks.push(note(
+                format!(
+                    "{} each apply their own contribution limit. The federal limits are for one person across all their 401(k)-type accounts, and across all their IRAs: set Limit Applies To on each account's page if these share one.",
+                    on_own_limit
+                        .iter()
+                        .map(|name| format!("'{}'", name))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+                None,
+            ));
+        }
     }
     // balance-holding accounts that start empty and are never paid into.
     // One with a recorded balance, even zero, is left alone: a zero on
@@ -302,11 +330,52 @@ mod tests {
         let about = |text: &str| checks.iter().any(|check| check.message.contains(text));
         assert!(about("'Bank' has no starting balance"));
         assert!(!about("'Car' has no amount owed"));
+        // each on its own limit: not pointed out for one account alone
+        assert!(!about("each apply their own contribution limit"));
         // a zero on record is a closed account, not a missing balance
         assert!(!about("'Paid Off'"));
         assert!(!about("'Rolled Over'"));
         assert!(about("'HSA' belongs to a spouse"));
         assert!(about("not covered from savings"));
         assert!(about("no Expense accounts"));
+    }
+
+    #[test]
+    fn closed_accounts_are_not_checked_and_separate_limits_are_pointed_out() {
+        let data = json!({
+            "settings": {
+                "cash": { "coverShortfalls": true },
+                "spouse": { "yearBorn": 1980, "ageRetire": 65, "ageDie": 90 }
+            },
+            "accounts": {
+                "old": { "type": "loan", "name": "Old Loan", "table": {}, "closed": true },
+                "a": { "type": "retirement", "name": "Work 401K", "table": { "2024": 1.0 },
+                       "contributionValue": 20000.0, "contributionLimit": 23500.0 },
+                "b": { "type": "retirement", "name": "Second 401K", "table": { "2024": 1.0 },
+                       "contributionValue": 10000.0, "contributionLimit": 23500.0 },
+                "c": { "type": "retirement", "name": "Spouse 401K", "owner": "spouse",
+                       "table": { "2024": 1.0 },
+                       "contributionValue": 10000.0, "contributionLimit": 23500.0 }
+            }
+        });
+        let checks = plan_checks(&data);
+        let about = |text: &str| checks.iter().any(|check| check.message.contains(text));
+        assert!(!about("'Old Loan'"));
+        assert!(about(
+            "'Second 401K' and 'Work 401K' each apply their own contribution limit"
+        ));
+        // one account for the spouse: nothing to share
+        assert!(!about("'Spouse 401K'"));
+
+        // sharing the limit settles it
+        let mut shared = data.clone();
+        for uuid in ["a", "b"] {
+            shared["accounts"][uuid]["limitShared"] = json!("workplace");
+        }
+        assert!(
+            !plan_checks(&shared)
+                .iter()
+                .any(|check| check.message.contains("each apply their own"))
+        );
     }
 }

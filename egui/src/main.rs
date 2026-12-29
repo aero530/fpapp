@@ -10,6 +10,7 @@ mod platform;
 mod report;
 mod settings_view;
 mod statement;
+mod upkeep;
 mod whatif;
 mod widgets;
 

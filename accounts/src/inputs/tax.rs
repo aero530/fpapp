@@ -277,21 +277,24 @@ fn tiered_tax(tiers: &[TaxBracket], index: f64, from: f64, amount: f64) -> f64 {
 /// gains tiers are used up by ordinary income first — as on the IRS worksheet.
 #[cfg(test)]
 pub fn bracket_tax(table: &TaxTable, index: f64, ordinary: f64, capital_gains: f64) -> f64 {
-    bracket_tax_for(table, index, ordinary, capital_gains, 0)
+    bracket_tax_for(table, index, ordinary, capital_gains, 0, 0_f64)
 }
 
 /// As `bracket_tax`, for a household with `seniors` people aged 65 or over,
-/// each of whom adds the table's extra deduction
+/// each of whom adds the table's extra deduction.  `extra_deduction` is a
+/// further deduction in the year's own dollars (it is not indexed).
 pub fn bracket_tax_for(
     table: &TaxTable,
     index: f64,
     ordinary: f64,
     capital_gains: f64,
     seniors: u32,
+    extra_deduction: f64,
 ) -> f64 {
     let ordinary = ordinary.max(0_f64);
     let gains = capital_gains.max(0_f64);
-    let deduction = (table.standard_deduction + table.senior_deduction * seniors as f64) * index;
+    let deduction = (table.standard_deduction + table.senior_deduction * seniors as f64) * index
+        + extra_deduction;
     let ordinary_taxable = (ordinary - deduction).max(0_f64);
     let gains_taxable = (gains - (deduction - ordinary).max(0_f64)).max(0_f64);
 

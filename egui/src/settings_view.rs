@@ -712,11 +712,22 @@ fn rules(ui: &mut egui::Ui, settings: &mut serde_json::Value) -> bool {
     if ui
         .checkbox(&mut penalty, "Early-withdrawal penalty")
         .on_hover_text(
-            "Charge 10% on scheduled withdrawals from Traditional retirement accounts before the owner is 59½ (60 in whole years)",
+            "Charge 10% on withdrawals from Traditional retirement accounts before the owner is 59½ (60 in whole years)",
         )
         .changed()
     {
         rules["earlyWithdrawalPenalty"] = json!(penalty);
+        changed = true;
+    }
+    let mut bonus = rules["seniorBonusDeduction"].as_bool().unwrap_or(true);
+    if ui
+        .checkbox(&mut bonus, "Temporary deduction for over-65s (2025-2028)")
+        .on_hover_text(
+            "In tax years 2025 to 2028, each person aged 65 or over deducts a further $6,000, reduced by 6% of income above $75,000 (single) or $150,000 (joint). Used with Federal brackets and the built-in tax figures; not with flat rates or your own figures.",
+        )
+        .changed()
+    {
+        rules["seniorBonusDeduction"] = json!(bonus);
         changed = true;
     }
 

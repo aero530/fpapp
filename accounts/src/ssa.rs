@@ -160,6 +160,11 @@ pub struct Ssa {
     /// The benefit worked out from earnings, when the source is an estimate
     #[serde(skip)]
     estimate: Option<SsaEstimate>,
+    /// For an estimate whose owner works after claiming: how much larger
+    /// the benefit is from each later year on, once that work is counted
+    /// (a year of higher pay replaces a lower one among the 35 averaged)
+    #[serde(skip)]
+    recomputed: BTreeMap<u32, f64>,
 }
 
 /// What a spouse's Social Security account needs to know about this one
@@ -257,8 +262,13 @@ impl Ssa {
             return 0_f64;
         }
         let cola = self.cola.value(settings);
-        let mut benefit =
-            self.full_benefit() * self.own_factor(settings) * Self::growth(cola, year, settings);
+        // work after claiming raises the owner's own benefit from the
+        // following year
+        let recomputed = self.recomputed.get(&year).copied().unwrap_or(1_f64);
+        let mut benefit = self.full_benefit()
+            * recomputed
+            * self.own_factor(settings)
+            * Self::growth(cola, year, settings);
 
         if let Some(spouse) = &self.spouse {
             let growth = Self::growth(spouse.cola, year, settings);
@@ -282,7 +292,8 @@ impl Ssa {
                 // The spousal benefit is paid on top of the owner's own: the
                 // amount by which half the spouse's full benefit exceeds the
                 // owner's own full benefit, reduced for an early claim.
-                let own_full = self.full_benefit() * Self::growth(cola, year, settings);
+                let own_full =
+                    self.full_benefit() * recomputed * Self::growth(cola, year, settings);
                 let excess = (0.5 * spouse.full_benefit * growth - own_full).max(0_f64);
                 benefit += excess * factor;
             }
@@ -477,6 +488,32 @@ impl Account for Ssa {
         }
 
         let mut insurance = primary_insurance(year_born, &record, growth);
+
+        // Work after claiming: the benefit is worked out again each year
+        // with the earnings to date, and can only rise
+        self.recomputed.clear();
+        if insurance.monthly > 0_f64 {
+            let mut later = record.clone();
+            let mut ratio = 1_f64;
+            for year in window.start..window.end {
+                let pay = self.earnings.get(year).or_else(|| {
+                    let pay = plan.get(&year).copied()?;
+                    Some(match level_pay {
+                        Some(level) if pay > 0_f64 => level,
+                        _ => pay,
+                    })
+                });
+                if let Some(pay) = pay.filter(|pay| *pay > 0_f64) {
+                    later.insert(year, pay);
+                    ratio = ratio.max(
+                        primary_insurance(year_born, &later, growth).monthly / insurance.monthly,
+                    );
+                }
+                if ratio > 1_f64 {
+                    self.recomputed.insert(year + 1, ratio);
+                }
+            }
+        }
         // Ten years of covered work are needed to qualify at all
         let worked = record.values().filter(|pay| **pay > 0_f64).count();
         if worked > 0 && worked < YEARS_TO_QUALIFY {
@@ -613,6 +650,7 @@ mod tests {
             dates: Dates::default(),
             spouse: None,
             estimate: None,
+            recomputed: BTreeMap::new(),
         }
     }
 
@@ -1133,5 +1171,43 @@ mod tests {
             benefit_in(&mut account, 2052, &settings, None),
             10000.0
         );
+    }
+
+    #[test]
+    fn work_after_claiming_raises_the_benefit_from_the_next_year() {
+        let settings = test_settings_values();
+        let (mut account, mut plan) = estimating(40000.0);
+        // four years at the taxable maximum after claiming in 2047
+        for year in 2047..=2050 {
+            plan.insert(year, 10_000_000.0);
+        }
+        for year in 2051..=2079 {
+            plan.remove(&year);
+        }
+        account.init(None, &settings).unwrap();
+        account.set_earnings_record(plan.clone(), &settings);
+        assert!(!account.recomputed.contains_key(&2047));
+        let first = account.recomputed[&2048];
+        assert!(first > 1.0);
+        // each further year replaces another low one, and the gain is kept
+        assert!(account.recomputed[&2051] > first);
+        assert_eq!(account.recomputed[&2060], account.recomputed[&2051]);
+
+        let totals = YearlyTotals::new();
+        let claimed = account.simulate(2047, &totals, &settings, None).unwrap();
+        let later = account.simulate(2048, &totals, &settings, None).unwrap();
+        assert_approx_eq!(
+            f64,
+            later.ssa_benefit,
+            claimed.ssa_benefit * 1.05 * first,
+            epsilon = 0.01
+        );
+
+        // someone who stops work when they claim gets no such rise
+        for year in 2047..=2050 {
+            plan.remove(&year);
+        }
+        account.set_earnings_record(plan, &settings);
+        assert!(account.recomputed.is_empty());
     }
 }

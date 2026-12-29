@@ -129,6 +129,11 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
     let account_type = account["type"].as_str().unwrap_or("").to_string();
     let account_name = account["name"].as_str().unwrap_or("Unnamed").to_string();
 
+    let mut account = account;
+    let mut changed = false;
+    let holds_balance = crate::upkeep::BALANCE_TYPES.contains(&account_type.as_str());
+    let mut closed = crate::upkeep::is_closed(&account);
+
     ui.horizontal(|ui| {
         ui.heading(&account_name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -138,13 +143,27 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
             {
                 app.confirm_delete = Some(uuid.to_string());
             }
+            if holds_balance
+                && ui
+                    .checkbox(&mut closed, "Closed")
+                    .on_hover_text(
+                        "Paid off, emptied or moved elsewhere. A closed account is left out of the plan, its charts and its checks, and hidden in the list on the left; everything entered here is kept.",
+                    )
+                    .changed()
+            {
+                account["closed"] = json!(closed);
+                changed = true;
+            }
         });
     });
+    if closed {
+        ui.colored_label(
+            egui::Color32::from_rgb(220, 150, 40),
+            "This account is closed: it is left out of the plan and kept for its history.",
+        );
+    }
 
     ui.add_space(6.0);
-
-    let mut account = account;
-    let mut changed = false;
 
     // What the account holds (or owes) as the plan starts.  It is the entry
     // for the year before the plan in the historical data, shown here so it
@@ -153,8 +172,7 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
         account_type.as_str(),
         "savings" | "retirement" | "hsa" | "college" | "loan" | "mortgage"
     ) {
-        let year_start = app.data["settings"]["yearStart"].as_u64().unwrap_or(0) as u32;
-        changed |= balance_today(ui, &mut account, year_start, &account_type);
+        changed |= balance_today(ui, &mut account, &app.data["settings"], &account_type);
         ui.add_space(4.0);
     }
 
@@ -206,14 +224,89 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
         }
     }
 
+    // Moving the balance into another account of the same type
+    let mut roll_into = None;
+    if !closed && crate::upkeep::ROLLOVER_TYPES.contains(&account_type.as_str()) {
+        let targets: Vec<(String, String)> = accounts_of_type(app, &account_type)
+            .into_iter()
+            .filter(|(other, _)| {
+                other != uuid && !crate::upkeep::is_closed(&app.data["accounts"][other.as_str()])
+            })
+            .collect();
+        if !targets.is_empty() {
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Roll this account into another")
+                .id_salt(format!("rollover_{}", uuid))
+                .show(ui, |ui| {
+                    ui.label(
+                        "Moves what this account holds as the plan starts into the account you choose, and closes this one. Both keep their history. Undo takes it back.",
+                    );
+                    let chosen = app
+                        .rollover_target
+                        .clone()
+                        .filter(|target| targets.iter().any(|(other, _)| other == target));
+                    ui.horizontal(|ui| {
+                        ui.label("Into:");
+                        egui::ComboBox::new(format!("rollover_target_{}", uuid), "")
+                            .selected_text(
+                                chosen
+                                    .as_ref()
+                                    .and_then(|target| {
+                                        targets.iter().find(|(other, _)| other == target)
+                                    })
+                                    .map(|(_, name)| name.as_str())
+                                    .unwrap_or("Choose an account"),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (other, name) in &targets {
+                                    if ui
+                                        .selectable_label(chosen.as_ref() == Some(other), name)
+                                        .clicked()
+                                    {
+                                        app.rollover_target = Some(other.clone());
+                                    }
+                                }
+                            });
+                        if ui
+                            .add_enabled(
+                                chosen.is_some(),
+                                egui::Button::new("Move the balance and close this account"),
+                            )
+                            .clicked()
+                        {
+                            roll_into = chosen.clone();
+                        }
+                    });
+                });
+        }
+    }
+
     if changed {
         app.data["accounts"][uuid] = account;
         app.dirty = true;
     }
+    if let Some(target) = roll_into {
+        match crate::upkeep::roll_into(&mut app.data, uuid, &target) {
+            Ok(amount) => {
+                app.status = Some(format!(
+                    "Moved {} into {}",
+                    widgets::fmt_dollars(amount),
+                    app.data["accounts"][target.as_str()]["name"]
+                        .as_str()
+                        .unwrap_or("the other account")
+                ));
+                app.rollover_target = None;
+                app.selected = crate::app::Page::Account(target);
+                app.dirty = true;
+            }
+            Err(e) => app.file_error = Some(format!("Could not roll the account over: {}", e)),
+        }
+    }
 }
 
 /// The balance as the plan starts: the historical entry for the year before
-fn balance_today(ui: &mut egui::Ui, a: &mut Value, year_start: u32, account_type: &str) -> bool {
+fn balance_today(ui: &mut egui::Ui, a: &mut Value, settings: &Value, account_type: &str) -> bool {
+    let year_start = settings["yearStart"].as_u64().unwrap_or(0) as u32;
     let key = year_start.saturating_sub(1).to_string();
     let owed = matches!(account_type, "loan" | "mortgage");
     let mut changed = false;
@@ -243,6 +336,32 @@ fn balance_today(ui: &mut egui::Ui, a: &mut Value, year_start: u32, account_type
             }
             a["table"][key.as_str()] = json!(amount);
             changed = true;
+        }
+        // nothing entered for last year, and an older balance to go on:
+        // offer to work it forward
+        if a["table"][key.as_str()].is_null()
+            && let Some((from, estimate)) =
+                crate::upkeep::estimate_balance(a, settings, year_start.saturating_sub(1))
+                    .filter(|(_, estimate)| *estimate > 0.0)
+        {
+            ui.weak(format!("the newest balance on record is from {}", from));
+            if ui
+                .small_button("Estimate")
+                .on_hover_text(format!(
+                    "Fill in about {}: the {} balance worked forward at this account's {}. A stand-in until you have the figure from a statement.",
+                    widgets::fmt_dollars(estimate),
+                    from,
+                    if owed {
+                        "interest rate and payments"
+                    } else {
+                        "return and fixed contributions"
+                    }
+                ))
+                .clicked()
+            {
+                a["table"][key.as_str()] = json!(estimate.round());
+                changed = true;
+            }
         }
     });
     changed

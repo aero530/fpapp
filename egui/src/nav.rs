@@ -53,6 +53,13 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                 app.selected = Page::Checks;
             }
             if ui
+                .selectable_label(app.selected == Page::YearlyUpdate, "🗓  Yearly Update")
+                .on_hover_text("Enter this year's balance for every account on one page")
+                .clicked()
+            {
+                app.selected = Page::YearlyUpdate;
+            }
+            if ui
                 .selectable_label(app.selected == Page::Settings, "⚙  Settings")
                 .clicked()
             {
@@ -116,6 +123,29 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
 
                     if app.modified {
                         ui.weak("● Unsaved changes");
+                    }
+                    if app.autosave_waiting {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 150, 40),
+                            "Edits from an earlier session were never saved.",
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("Restore")
+                                .on_hover_text("Load those edits. The file itself changes only when you Save.")
+                                .clicked()
+                            {
+                                app.restore_autosave();
+                            }
+                            if ui
+                                .button("Discard")
+                                .on_hover_text("Throw those edits away and keep the plan as it was saved")
+                                .clicked()
+                            {
+                                app.discard_autosave();
+                            }
+                        });
                     }
 
                     let error_color = egui::Color32::from_rgb(220, 60, 60);
@@ -198,12 +228,25 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                                 String,
                                 Vec<(String, String)>,
                             > = std::collections::HashMap::new();
+                            // closed accounts are kept for their history and
+                            // stay out of the way unless asked for
+                            let mut closed = 0;
                             if let Some(accounts) = app.data["accounts"].as_object() {
                                 for (uuid, v) in accounts {
+                                    let is_closed = crate::upkeep::is_closed(v);
+                                    closed += is_closed as usize;
+                                    if is_closed && !app.show_closed {
+                                        continue;
+                                    }
                                     if let Some(type_key) = v["type"].as_str() {
+                                        let name = v["name"].as_str().unwrap_or("Unnamed");
                                         groups.entry(type_key.to_string()).or_default().push((
                                             uuid.clone(),
-                                            v["name"].as_str().unwrap_or("Unnamed").to_string(),
+                                            if is_closed {
+                                                format!("{} (closed)", name)
+                                            } else {
+                                                name.to_string()
+                                            },
                                         ));
                                     }
                                 }
@@ -233,6 +276,16 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                                             add_account(app, type_key);
                                         }
                                     });
+                            }
+                            if closed > 0 {
+                                ui.add_space(6.0);
+                                ui.checkbox(
+                                    &mut app.show_closed,
+                                    format!("Show closed accounts ({})", closed),
+                                )
+                                .on_hover_text(
+                                    "Closed accounts are left out of the plan and kept for their history",
+                                );
                             }
                         }); // Frame
                 });
@@ -528,6 +581,7 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "closingCosts": 0.0,
             "saleYear": null,
             "sellingCosts": 6.0,
+            "purchasePrice": null,
             "notes": null
         }),
         "savings" => json!({

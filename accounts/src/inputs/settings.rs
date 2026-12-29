@@ -102,14 +102,42 @@ pub enum Owner {
 }
 
 /// Age-based account rules that can be switched on
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AccountRules {
     /// Force required minimum distributions from Traditional retirement accounts
     pub rmd: bool,
     /// Charge 10% on withdrawals from Traditional retirement accounts before 59½
     pub early_withdrawal_penalty: bool,
+    /// The temporary deduction for people aged 65 or over in tax years
+    /// 2025 to 2028 (bracket mode with the built-in federal figures only)
+    pub senior_bonus_deduction: bool,
 }
+
+impl Default for AccountRules {
+    fn default() -> Self {
+        AccountRules {
+            rmd: false,
+            early_withdrawal_penalty: false,
+            senior_bonus_deduction: true,
+        }
+    }
+}
+
+/// A what-if: one bad year for the stock market
+#[derive(Debug, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketDrop {
+    /// The year it happens
+    pub year: u32,
+    /// How far stocks fall that year, as a percent
+    pub percent: f64,
+}
+
+/// The expected return, in percent, at and above which an account is taken
+/// to be all in stocks for a market drop.  One expecting half this is taken
+/// to be half in stocks, and falls half as far.
+pub const STOCK_RETURN: f64 = 7.0;
 
 /// Where the variable-return analysis gets its good and bad years from
 #[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
@@ -248,6 +276,9 @@ pub struct Settings {
     /// Variable-return analysis settings
     #[serde(default)]
     pub monte_carlo: MonteCarloSettings,
+    /// A what-if market fall in one year
+    #[serde(default)]
+    pub market_drop: Option<MarketDrop>,
     /// Per-year return shocks, in standard deviations, for one Monte Carlo
     /// trial.  Empty for the ordinary (expected-return) projection.
     #[serde(skip)]
@@ -305,6 +336,15 @@ impl Settings {
     /// scales with the expected return, so a savings account barely moves
     /// while a stock fund swings widely.
     pub fn investment_return(&self, expected: f64, year: u32) -> f64 {
+        // a market drop replaces the year's return on the share of the
+        // account taken to be in stocks
+        let expected = match self.market_drop {
+            Some(drop) if drop.year == year => {
+                let stocks = (expected / STOCK_RETURN).clamp(0_f64, 1_f64);
+                expected * (1_f64 - stocks) - drop.percent * stocks
+            }
+            _ => expected,
+        };
         match self.return_shocks.get(&year) {
             Some(shock) => {
                 (expected + shock * self.monte_carlo.volatility_ratio * expected.abs()).max(-99_f64)
@@ -337,8 +377,47 @@ impl Settings {
                     ordinary,
                     capital_gains,
                     self.seniors_in(year),
+                    self.senior_bonus(year, ordinary, capital_gains),
                 )
             }
+        }
+    }
+    /// The temporary extra deduction for people aged 65 or over (tax years
+    /// 2025 to 2028): a set amount each, reduced by 6% of the household's
+    /// income above a threshold.  The amounts are fixed in law, not indexed.
+    /// Applies with the built-in federal figures only; a plan's own table
+    /// is taken as it stands.
+    pub fn senior_bonus(&self, year: u32, ordinary: f64, capital_gains: f64) -> f64 {
+        if !self.rules.senior_bonus_deduction
+            || self.tax_table.is_some()
+            || !figures::SENIOR_BONUS_YEARS.contains(&year)
+        {
+            return 0_f64;
+        }
+        let threshold = match self.filing_status_in(year) {
+            FilingStatus::MarriedJoint => figures::SENIOR_BONUS_THRESHOLD_JOINT,
+            FilingStatus::Single => figures::SENIOR_BONUS_THRESHOLD_SINGLE,
+        };
+        let income = ordinary.max(0_f64) + capital_gains.max(0_f64);
+        let each = (figures::SENIOR_BONUS
+            - figures::SENIOR_BONUS_PHASE_OUT * (income - threshold).max(0_f64))
+        .max(0_f64);
+        each * self.seniors_in(year) as f64
+    }
+    /// The additional Medicare tax on a household's combined wages: 0.9%
+    /// above a threshold that depends on how it files
+    pub fn additional_medicare_tax(&self, year: u32, wages: f64) -> f64 {
+        let threshold = match self.filing_status_in(year) {
+            FilingStatus::MarriedJoint => figures::ADDITIONAL_MEDICARE_THRESHOLD_JOINT,
+            FilingStatus::Single => figures::ADDITIONAL_MEDICARE_THRESHOLD,
+        };
+        figures::ADDITIONAL_MEDICARE_RATE * (wages - threshold).max(0_f64)
+    }
+    /// The home-sale gain a household can leave out of its income in `year`
+    pub fn home_sale_exclusion(&self, year: u32) -> f64 {
+        match self.filing_status_in(year) {
+            FilingStatus::MarriedJoint => figures::HOME_SALE_EXCLUSION_JOINT,
+            FilingStatus::Single => figures::HOME_SALE_EXCLUSION_SINGLE,
         }
     }
     /// True while `owner` is alive in `year`.  The spouse counts only when
@@ -395,7 +474,8 @@ impl Settings {
         let index = self.index_from(table.year, year);
         let deduction =
             table.standard_deduction + table.senior_deduction * self.seniors_in(year) as f64;
-        let ceiling = (table.bracket_top(rate)? + deduction) * index;
+        let ceiling = (table.bracket_top(rate)? + deduction) * index
+            + self.senior_bonus(year, ordinary, capital_gains);
         let taxable_with = |extra: f64| {
             let ordinary = ordinary + extra;
             ordinary
@@ -596,6 +676,14 @@ impl Settings {
                 self.ssa.benefit_cut_percent
             )));
         }
+        if let Some(drop) = self.market_drop
+            && !(0.0..=99.0).contains(&drop.percent)
+        {
+            return Err(Error::config(format!(
+                "a market drop must be between 0 and 99 percent (got {})",
+                drop.percent
+            )));
+        }
         if let Some(table) = &self.tax_table {
             table
                 .validate()
@@ -688,8 +776,9 @@ mod tests {
         assert_eq!(settings.seniors_in(2025), 1);
         assert_eq!(settings.seniors_in(2030), 2);
         assert_eq!(settings.seniors_in(2031), 1);
-        // joint with one senior: 100,000 - 31,500 - 1,600 = 66,900 taxable
-        let joint = 23_850.0 * 0.10 + (66_900.0 - 23_850.0) * 0.12;
+        // joint with one senior: 100,000 - 31,500 - 1,600, and the
+        // temporary 6,000 for 2025 to 2028, leaves 60,900 taxable
+        let joint = 23_850.0 * 0.10 + (60_900.0 - 23_850.0) * 0.12;
         assert!((settings.income_tax(2025, 100_000.0, 0.0) - joint).abs() < 0.01);
         // single with one senior: 100,000 - 15,750 - 2,000 = 82,250 taxable
         let single = 11_925.0 * 0.10 + 36_550.0 * 0.12 + (82_250.0 - 48_475.0) * 0.22;
@@ -870,6 +959,61 @@ mod tests {
 
         let mut settings = test_settings_values();
         settings.retirement_cost_of_living = -10.0;
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn the_temporary_senior_deduction_fades_with_income_and_ends_in_2028() {
+        use super::super::tax::{FilingStatus, TaxMode};
+        let mut settings = test_settings_values();
+        settings.tax_mode = TaxMode::Brackets;
+        settings.filing_status = FilingStatus::Single;
+        settings.year_start = 2025;
+        settings.year_born = 1955; // 70 in 2025
+        assert_eq!(settings.senior_bonus(2025, 50_000.0, 0.0), 6_000.0);
+        // 6% of the 25,000 above the 75,000 threshold comes off
+        assert_eq!(settings.senior_bonus(2026, 90_000.0, 10_000.0), 4_500.0);
+        assert_eq!(settings.senior_bonus(2026, 175_000.0, 0.0), 0.0);
+        assert_eq!(settings.senior_bonus(2029, 50_000.0, 0.0), 0.0);
+        // not for someone under 65, and not when switched off
+        settings.year_born = 1970;
+        assert_eq!(settings.senior_bonus(2026, 50_000.0, 0.0), 0.0);
+        settings.year_born = 1955;
+        settings.rules.senior_bonus_deduction = false;
+        assert_eq!(settings.senior_bonus(2026, 50_000.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn additional_medicare_tax_uses_the_joint_threshold_for_a_couple() {
+        use super::super::tax::FilingStatus;
+        let mut settings = test_settings_values();
+        settings.filing_status = FilingStatus::Single;
+        assert!((settings.additional_medicare_tax(2025, 300_000.0) - 900.0).abs() < 1e-9);
+        settings.filing_status = FilingStatus::MarriedJoint;
+        assert!((settings.additional_medicare_tax(2025, 300_000.0) - 450.0).abs() < 1e-9);
+        assert_eq!(settings.additional_medicare_tax(2025, 240_000.0), 0.0);
+    }
+
+    #[test]
+    fn a_market_drop_hits_accounts_by_their_share_of_stocks() {
+        use super::MarketDrop;
+        let mut settings = test_settings_values();
+        settings.market_drop = Some(MarketDrop {
+            year: 2010,
+            percent: 30.0,
+        });
+        assert_eq!(settings.investment_return(8.0, 2009), 8.0);
+        // all in stocks: the whole fall
+        assert_eq!(settings.investment_return(8.0, 2010), -30.0);
+        // half in stocks: half the usual return and half the fall
+        assert!((settings.investment_return(3.5, 2010) - (1.75 - 15.0)).abs() < 1e-9);
+        // cash is untouched
+        assert_eq!(settings.investment_return(0.0, 2010), 0.0);
+        assert_eq!(settings.investment_return(8.0, 2011), 8.0);
+        settings.market_drop = Some(MarketDrop {
+            year: 2010,
+            percent: 150.0,
+        });
         assert!(settings.validate().is_err());
     }
 }
