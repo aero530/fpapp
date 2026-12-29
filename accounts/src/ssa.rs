@@ -1108,6 +1108,9 @@ mod tests {
         let settings = test_settings_values();
         let mut account = claimed_at(62);
         account.init(None, &settings).unwrap();
+        // the limit is worked out here and in the engine, and the two can
+        // differ in the last bit from one platform to the next, so amounts
+        // are compared to within a millionth of a dollar
         // the limit rises with wages: inflation plus real wage growth
         let limit = rules::SSA_EARNINGS_TEST_LIMIT_2025
             * f64::powi(1.0 + settings.wage_growth(), 2042 - 2025);
@@ -1115,7 +1118,8 @@ mod tests {
         assert_approx_eq!(
             f64,
             benefit_in(&mut account, 2042, &settings, Some(limit)),
-            7000.0
+            7000.0,
+            epsilon = 1e-6
         );
         // 4000 over: 2000 withheld
         let mut account = claimed_at(62);
@@ -1123,7 +1127,8 @@ mod tests {
         assert_approx_eq!(
             f64,
             benefit_in(&mut account, 2042, &settings, Some(limit + 4000.0)),
-            5000.0
+            5000.0,
+            epsilon = 1e-6
         );
         // far over: withheld entirely, never negative
         let mut account = claimed_at(62);
@@ -1131,7 +1136,8 @@ mod tests {
         assert_approx_eq!(
             f64,
             benefit_in(&mut account, 2042, &settings, Some(1e7)),
-            0.0
+            0.0,
+            epsilon = 1e-6
         );
         // from full retirement age (2047) wages no longer matter
         let mut account = claimed_at(62);
@@ -1139,7 +1145,8 @@ mod tests {
         assert_approx_eq!(
             f64,
             benefit_in(&mut account, 2047, &settings, Some(1e7)),
-            7000.0
+            7000.0,
+            epsilon = 1e-6
         );
     }
 

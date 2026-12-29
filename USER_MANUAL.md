@@ -21,14 +21,16 @@ The Financial Planner models your income, savings, expenses, and debt over your 
 │  ▸ Expense (3)  │                                               │
 │    …            │                                               │
 │  ─────────────  │                                               │
-│  New Open Save… │                                               │
+│  messages       │                                               │
 └─────────────────┴──────────────────────────────────────────────┘
 ```
 
 The **sidebar** on the left is always visible. It contains:
 - Navigation links to the Dashboard, Cash Flow, Checks, Yearly Update, Settings and Built-in Figures pages
 - A scrollable account tree, grouped by account type
-- **Undo** and **Redo**, and the file controls, at the bottom
+- Messages at the bottom: errors, warnings and the result of the last file action. Drag the line above the section to make it taller or shorter; it scrolls when there is more than fits.
+
+The **top bar** holds **New**, **Open…**, **Save**, **Save As…**, **Undo** and **Redo**.
 
 **Undo** takes back the last edit and **Redo** puts it back (also Ctrl+Z and Ctrl+Y, when the cursor is not in a text box). The last 100 edits are kept until the plan is closed.
 
@@ -47,11 +49,11 @@ All data is stored in a single JSON file, which changes only when you click **Sa
 | **Save** | Save to the currently open file (disabled until a plan is open) |
 | **Save As…** | Save to a new file |
 
-The sidebar shows **● Unsaved changes** whenever the plan has edits that are not in the file. **New**, **Open…** and closing the window ask before discarding them.
+The top bar shows **● Unsaved changes** whenever the plan has edits that are not in the file. **New**, **Open…** and closing the window ask before discarding them.
 
 **Opening a file.** Only a plan file is accepted: anything else is refused with a message and the open plan is left as it is. Problems with files are shown in the sidebar and stay there until the next file action.
 
-**Backups (desktop app).** Each save keeps the previous version beside the plan as `name.json.bak`, and writes the new one in a way that cannot leave a half-written file. While a saved plan has unsaved edits, a copy is also written every two minutes to `name.json.autosave`; it is removed when you save. If the app closes unexpectedly, the sidebar says so the next time you open the plan: **Restore** loads those edits (as unsaved changes, so the file itself only changes when you Save) and **Discard** throws them away.
+**Backups (desktop app).** Each save keeps the previous version beside the plan as `name.json.bak`, and writes the new one in a way that cannot leave a half-written file. While a saved plan has unsaved edits, a copy is also written every two minutes to `name.json.autosave`; it is removed when you save. If the app closes unexpectedly, the top bar says so the next time you open the plan: **Restore edits** loads those edits (as unsaved changes, so the file itself only changes when you Save) and **Discard edits** deletes them for good and keeps the plan as it was last saved.
 
 Start fresh by clicking **New** (also offered on the welcome screen). The Settings page opens with sensible defaults — adjust them, add your accounts, then click **Save As…** to choose where the file lives. You can maintain separate files for different scenarios.
 
@@ -199,7 +201,7 @@ Tick **Closed** at the top of one of those forms for an account that has been pa
 
 ### Rolling one account into another
 
-**Roll this account into another**, on Savings, Retirement, HSA and College forms, moves what the account holds as the plan starts into another account of the same type and closes this one. Both keep their history, and **Undo** takes it back. Use it for an old 401(k) moved into an IRA.
+**Roll this account into another**, on Savings, Retirement, HSA and College forms, adds the account's newest balance to another account of the same type, sets this one to zero and marks it closed. Nothing is deleted: the old account stays in the list as closed, with its history, until you delete it yourself, and **Undo** takes it back. Use it for an old 401(k) moved into an IRA.
 
 ### Yearly Update
 

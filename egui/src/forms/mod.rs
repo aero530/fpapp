@@ -239,7 +239,7 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
                 .id_salt(format!("rollover_{}", uuid))
                 .show(ui, |ui| {
                     ui.label(
-                        "Moves what this account holds as the plan starts into the account you choose, and closes this one. Both keep their history. Undo takes it back.",
+                        "Adds this account's newest balance to the account you choose, sets this one to zero and marks it closed. Nothing is deleted: this account stays in the list as closed, with its history, until you delete it yourself. Undo takes it back.",
                     );
                     let chosen = app
                         .rollover_target
@@ -289,13 +289,17 @@ pub fn show_account(app: &mut FpApp, ui: &mut egui::Ui, uuid: &str) {
         match crate::upkeep::roll_into(&mut app.data, uuid, &target) {
             Ok(amount) => {
                 app.status = Some(format!(
-                    "Moved {} into {}",
+                    "Moved {} from {} into {}. {} is now closed and still in the list.",
                     widgets::fmt_dollars(amount),
+                    account_name,
                     app.data["accounts"][target.as_str()]["name"]
                         .as_str()
-                        .unwrap_or("the other account")
+                        .unwrap_or("the other account"),
+                    account_name
                 ));
                 app.rollover_target = None;
+                // keep the closed account in sight
+                app.show_closed = true;
                 app.selected = crate::app::Page::Account(target);
                 app.dirty = true;
             }

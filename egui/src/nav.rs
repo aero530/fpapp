@@ -19,6 +19,80 @@ const ACCOUNT_TYPES: &[(&str, &str)] = &[
     ("savings", "Savings"),
 ];
 
+/// The bar across the top: file commands, undo and redo, and the offer to
+/// bring back edits that were never saved
+pub fn show_top_bar(app: &mut FpApp, ui: &mut egui::Ui) {
+    egui::Panel::top("top_bar").show(ui, |ui| {
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New").clicked() {
+                request_new(app);
+            }
+            if ui.button("Open...").clicked() {
+                request_open(app);
+            }
+            let can_save = !app.data.is_null();
+            if ui
+                .add_enabled(can_save, egui::Button::new("Save"))
+                .clicked()
+            {
+                save_file(app);
+            }
+            if ui
+                .add_enabled(can_save, egui::Button::new("Save As..."))
+                .clicked()
+            {
+                save_file_as(app);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(app.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Take back the last edit (Ctrl+Z)")
+                .clicked()
+            {
+                app.undo();
+            }
+            if ui
+                .add_enabled(app.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Put back the edit Undo took away (Ctrl+Y)")
+                .clicked()
+            {
+                app.redo();
+            }
+            if app.modified {
+                ui.separator();
+                ui.weak("● Unsaved changes");
+            }
+            if app.autosave_waiting {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 150, 40),
+                    "Edits from an earlier session were never saved:",
+                );
+                if ui
+                    .button("Restore edits")
+                    .on_hover_text(
+                        "Load the edits you made last time and did not save. The file itself changes only when you Save.",
+                    )
+                    .clicked()
+                {
+                    app.restore_autosave();
+                }
+                if ui
+                    .button("Discard edits")
+                    .on_hover_text(
+                        "Delete those unsaved edits for good and keep the plan as it was last saved",
+                    )
+                    .clicked()
+                {
+                    app.discard_autosave();
+                }
+            }
+        });
+        ui.add_space(3.0);
+    });
+}
+
 pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
     egui::Panel::left("nav_panel")
         .exact_size(230.0)
@@ -74,80 +148,19 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
 
             ui.separator();
 
-            // Footer with New / Open / Save and the messages, laid out first
-            // so it always stays on screen; the account tree takes what is left
+            // Footer with the messages, laid out first so it always stays on
+            // screen; the account tree takes what is left.  Drag its top edge to
+            // resize it; it scrolls once the messages outgrow it.
             egui::Panel::bottom("nav_footer")
-                .resizable(false)
+                .resizable(true)
+                .default_size(150.0)
+                .min_size(40.0)
                 .show(ui, |ui| {
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("New").clicked() {
-                            request_new(app);
-                        }
-                        if ui.button("Open...").clicked() {
-                            request_open(app);
-                        }
-                    });
-                    let can_save = !app.data.is_null();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save"))
-                            .clicked()
-                        {
-                            save_file(app);
-                        }
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save As..."))
-                            .clicked()
-                        {
-                            save_file_as(app);
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(app.can_undo(), egui::Button::new("Undo"))
-                            .on_hover_text("Take back the last edit (Ctrl+Z)")
-                            .clicked()
-                        {
-                            app.undo();
-                        }
-                        if ui
-                            .add_enabled(app.can_redo(), egui::Button::new("Redo"))
-                            .on_hover_text("Put back the edit Undo took away (Ctrl+Y)")
-                            .clicked()
-                        {
-                            app.redo();
-                        }
-                    });
-
-                    if app.modified {
-                        ui.weak("● Unsaved changes");
-                    }
-                    if app.autosave_waiting {
-                        ui.add_space(4.0);
-                        ui.colored_label(
-                            egui::Color32::from_rgb(220, 150, 40),
-                            "Edits from an earlier session were never saved.",
-                        );
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button("Restore")
-                                .on_hover_text("Load those edits. The file itself changes only when you Save.")
-                                .clicked()
-                            {
-                                app.restore_autosave();
-                            }
-                            if ui
-                                .button("Discard")
-                                .on_hover_text("Throw those edits away and keep the plan as it was saved")
-                                .clicked()
-                            {
-                                app.discard_autosave();
-                            }
-                        });
-                    }
-
+                    egui::ScrollArea::vertical()
+                        .id_salt("nav_footer_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                     let error_color = egui::Color32::from_rgb(220, 60, 60);
                     if let Some(err) = &app.file_error.clone() {
                         ui.add_space(4.0);
@@ -155,12 +168,7 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                     }
                     if let Some(err) = &app.error.clone() {
                         ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("nav_error_scroll")
-                            .max_height(120.0)
-                            .show(ui, |ui| {
-                                ui.colored_label(error_color, format!("⚠ {}", err));
-                            });
+                        ui.colored_label(error_color, format!("⚠ {}", err));
                     }
                     if let (None, None, Some(status)) =
                         (&app.file_error, &app.error, &app.status.clone())
@@ -188,20 +196,13 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                             ))
                             .id_salt("more_warnings")
                             .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("more_warnings_scroll")
-                                    .max_height(160.0)
-                                    .show(ui, |ui| {
-                                        for warning in app.warnings.iter().skip(MAX_SHOWN) {
-                                            ui.colored_label(
-                                                warning_color,
-                                                format!("⚠ {}", warning),
-                                            );
-                                        }
-                                    });
+                                for warning in app.warnings.iter().skip(MAX_SHOWN) {
+                                    ui.colored_label(warning_color, format!("⚠ {}", warning));
+                                }
                             });
                         }
                     }
+                        });
                 });
 
             // Scrollable account tree

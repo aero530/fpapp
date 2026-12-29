@@ -688,6 +688,7 @@ impl eframe::App for FpApp {
             }
         }
 
+        crate::nav::show_top_bar(self, ui);
         crate::nav::show_nav(self, ui);
 
         let page = self.selected.clone();

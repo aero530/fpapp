@@ -163,18 +163,29 @@ pub fn roll_into(data: &mut Value, source: &str, target: &str) -> Result<f64, St
             "an account can only be rolled into another of the same type",
         ));
     }
-    let amount = latest_before(from, year_start)
-        .map(|(_, balance)| balance)
-        .unwrap_or(0.0);
-    let held = latest_before(to, year_start)
-        .map(|(_, balance)| balance)
-        .unwrap_or(0.0);
+    // The newest balance on record, whatever its year: an entry for the
+    // plan's first year or later overrides the projection, so reading or
+    // writing an older one would be ignored by the plan.
+    let newest = |account: &Value| latest_before(account, u32::MAX);
+    let eve = year_start.saturating_sub(1);
+    let (from_year, amount) = newest(from).unwrap_or((eve, 0.0));
+    let (to_year, held) = newest(to).unwrap_or((eve, 0.0));
+    // the target gets the money in its newest entry, and no earlier than the
+    // year before the plan starts
+    let to_key = to_year.max(eve).to_string();
+    // the source's own figures stay as they were: the zero goes in the year
+    // after its last balance
+    let from_key = if from_year >= eve {
+        from_year.saturating_add(1)
+    } else {
+        eve
+    }
+    .to_string();
     // what was paid in travels with the money, where either account tracks it
     let basis = (from["costBasis"].is_number() || to["costBasis"].is_number()).then(|| {
         from["costBasis"].as_f64().unwrap_or(amount) + to["costBasis"].as_f64().unwrap_or(held)
     });
-    let key = year_start.saturating_sub(1).to_string();
-    for (uuid, balance) in [(target, held + amount), (source, 0.0)] {
+    for (uuid, key, balance) in [(target, to_key, held + amount), (source, from_key, 0.0)] {
         let account = accounts.get_mut(uuid).ok_or("account not found")?;
         if !account["table"].is_object() {
             account["table"] = json!({});
@@ -416,5 +427,32 @@ mod tests {
         assert!(!is_closed(&data["accounts"]["new"]));
         // only into the same type
         assert!(roll_into(&mut data, "new", "bank").is_err());
+    }
+
+    #[test]
+    fn a_rollover_uses_the_newest_balances_and_keeps_every_recorded_one() {
+        // both accounts have a balance for the plan's first year, which is
+        // what the plan runs from
+        let mut data = json!({
+            "settings": settings(),
+            "accounts": {
+                "old": { "type": "retirement", "name": "Old 401K",
+                         "table": { "2025": 5000.0, "2026": 6000.0 } },
+                "new": { "type": "retirement", "name": "IRA",
+                         "table": { "2025": 20000.0, "2026": 21000.0 } }
+            }
+        });
+        assert_eq!(data["settings"]["yearStart"], json!(2026));
+        assert_eq!(roll_into(&mut data, "old", "new"), Ok(6000.0));
+        let new = &data["accounts"]["new"]["table"];
+        assert_eq!(new["2026"], json!(27000.0));
+        assert_eq!(new["2025"], json!(20000.0));
+        let old = &data["accounts"]["old"];
+        assert_eq!(old["table"]["2025"], json!(5000.0));
+        assert_eq!(old["table"]["2026"], json!(6000.0));
+        assert_eq!(old["table"]["2027"], json!(0.0));
+        assert!(is_closed(old));
+        // still in the file
+        assert_eq!(data["accounts"].as_object().unwrap().len(), 2);
     }
 }
