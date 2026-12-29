@@ -25,7 +25,7 @@ pub struct College {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret yearly_contribution
     contribution_type: ContributionOptions,
@@ -74,6 +74,7 @@ impl Account for College {
         require_non_negative(self.withdrawal_value, "withdrawal value")?;
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         // College balances are excluded from the savings pool, so a
         // fraction-of-savings withdrawal computes this account's share of a
         // pool it is not part of — the amounts would be meaningless.
@@ -144,19 +145,21 @@ impl Account for College {
             return Err(Error::internal("college fund account value is negative"));
         }
 
+        let opening_balance = self.analysis.value.get(year).unwrap();
+
         // Calculate earnings
-        result.earning =
-            self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
+        result.earning = self.analysis.value.get(year).unwrap()
+            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
 
         // Add earnings to earnings and value tables
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                totals.get_income(year),
+                totals.get_earned_income(year),
                 year,
                 settings,
             );
@@ -165,24 +168,32 @@ impl Account for College {
         // Add contribution to contribution and value tables
         self.analysis
             .contributions
-            .update(year, result.contribution);
+            .insert(year, result.contribution);
         self.analysis.value.update(year, result.contribution);
 
         // Calculate withdrawal
+        let outstanding = totals.get_education_expense(year).max(0_f64);
         if year_out.contains(year) {
-            result.withdrawal = self.withdrawal_type.value(
-                self.withdrawal_value,
-                year,
-                settings,
-                self.dates.year_out,
-                &self.analysis.value,
-                totals,
-                self.tax_status,
-            );
+            result.withdrawal = match self.withdrawal_type {
+                // pay whatever education costs are still outstanding this year
+                WithdrawalOptions::EducationExpenses => {
+                    outstanding.min(self.analysis.value.get(year).unwrap_or_default())
+                }
+                _ => self.withdrawal_type.value(
+                    self.withdrawal_value,
+                    year,
+                    settings,
+                    self.dates.year_out,
+                    &self.analysis.value,
+                    totals,
+                    self.tax_status,
+                    opening_balance,
+                ),
+            };
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         // Contribute taxed income: paid with taxed income, earnings are not
@@ -190,9 +201,13 @@ impl Account for College {
         // validated in init).  College balances are not part of the general
         // savings pool: withdrawals pay education costs directly rather than
         // flowing into income, and the runner excludes College balances from
-        // the savings total used by ColFracOfSavings.
+        // the savings total used by ColFracOfSavings.  A withdrawal first
+        // pays the year's outstanding education expenses (expense accounts
+        // marked as education); anything beyond that pays costs the plan
+        // does not model.
         Ok(YearlyImpact {
             expense: result.contribution,
+            education_expense: -result.withdrawal.min(outstanding),
             ..Default::default()
         })
     }

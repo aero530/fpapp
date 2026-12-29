@@ -22,6 +22,11 @@ pub fn string_field(
 }
 
 /// Render label (col 0) + DragValue (col 1) for an f64 JSON field.
+///
+/// Every field this is used for (dollar amounts, counts, ratios) is rejected
+/// by the engine when negative, which blanks the whole dashboard — so edits
+/// are clamped at zero here.  A legacy negative value is left alone until
+/// edited, so the engine's own message still explains it.
 pub fn f64_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -32,7 +37,14 @@ pub fn f64_field(
 ) -> bool {
     ui.label(label).on_hover_text(tooltip);
     let mut n = value[field].as_f64().unwrap_or(0.0);
-    let changed = ui.add(egui::DragValue::new(&mut n).speed(speed)).changed();
+    let changed = ui
+        .add(
+            egui::DragValue::new(&mut n)
+                .speed(speed)
+                .range(0.0..=f64::MAX)
+                .clamp_existing_to_range(false),
+        )
+        .changed();
     if changed {
         value[field] = json!(n);
     }
@@ -67,7 +79,7 @@ pub fn u32_field(
     changed
 }
 
-const YEAR_FORMAT_HINT: &str = "\n\nFormat: a year (2025), a keyword (yearStart, yearRetire, yearDie, yearEnd, incomeLink), \
+const YEAR_FORMAT_HINT: &str = "\n\nFormat: a year (2025), a keyword (yearStart, yearRetire, yearDie, yearEnd, spouseRetire, spouseDie, incomeLink), \
      or an expression (yearRetire+5, yearDie-2)";
 
 /// A buffered single-line text edit for expression-style fields.
@@ -170,11 +182,15 @@ const YEAR_KEYWORDS: &[&str] = &[
     "yearStart",
     "yearDie",
     "yearEnd",
+    "spouseRetire",
+    "spouseDie",
     "incomeLink",
 ];
 
 fn parse_year_input(s: &str) -> Option<Value> {
-    let s = s.trim();
+    // spaces are allowed anywhere: "yearRetire - 1"
+    let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let s = s.as_str();
     // ConstantInt — raw integer
     if let Ok(n) = s.parse::<u32>() {
         return Some(json!(n));
@@ -186,7 +202,8 @@ fn parse_year_input(s: &str) -> Option<Value> {
         }
         // Calculate — {"base": "yearRetire", "delta": N}
         if let Some(rest) = s.strip_prefix(kw)
-            && let Ok(delta) = rest.parse::<i64>()
+            // the engine stores the offset as a 32-bit number
+            && let Ok(delta) = rest.parse::<i32>()
         {
             return Some(json!({"base": kw, "delta": delta}));
         }
@@ -237,8 +254,9 @@ const PERCENT_KEYWORDS: &[&str] = &["inflationBase"];
 fn parse_percent_input(s: &str) -> Option<Value> {
     let s = s.trim();
     // ConstantFloat — raw number
+    // ("nan" and "inf" parse as numbers but cannot be stored)
     if let Ok(n) = s.parse::<f64>() {
-        return Some(json!(n));
+        return n.is_finite().then(|| json!(n));
     }
     // ConstantString / Calculate — raw keyword string
     if PERCENT_KEYWORDS.contains(&s) {
@@ -324,6 +342,10 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
 
     let mut to_remove: Option<usize> = None;
     let mut add_row = false;
+    // Years as they stood before this frame's edits, to refuse an edit that
+    // would collide with another row (the table is keyed by year, so the
+    // collision would silently drop one of the two rows)
+    let years_before: Vec<String> = rows.iter().map(|(year, _)| year.clone()).collect();
 
     ui.push_id(field, |ui| {
         const YEAR_W: f32 = 80.0;
@@ -347,18 +369,37 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
                     if ui
                         .add_sized(
                             [YEAR_W, row_h],
+                            // commit a typed year when editing ends: the
+                            // rows are kept in year order, so committing
+                            // each keystroke would move the row mid-edit
                             egui::DragValue::new(&mut year_n)
                                 .speed(1)
                                 .range(1850..=2200)
+                                .update_while_editing(false)
                                 .clamp_existing_to_range(false),
                         )
                         .changed()
                     {
-                        *year = year_n.to_string();
-                        changed = true;
+                        let wanted = year_n.to_string();
+                        let taken = years_before
+                            .iter()
+                            .enumerate()
+                            .any(|(j, other)| j != i && *other == wanted);
+                        if !taken {
+                            *year = wanted;
+                            changed = true;
+                        }
                     }
                     if ui
-                        .add_sized([AMOUNT_W, row_h], egui::DragValue::new(amount).speed(100.0))
+                        .add_sized(
+                            [AMOUNT_W, row_h],
+                            // recorded amounts are never negative (the
+                            // engine rejects a negative one)
+                            egui::DragValue::new(amount)
+                                .speed(100.0)
+                                .range(0.0..=f64::MAX)
+                                .clamp_existing_to_range(false),
+                        )
                         .changed()
                     {
                         changed = true;
@@ -385,7 +426,7 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
             .last()
             .and_then(|(y, _)| y.parse::<u32>().ok())
             .map(|y| y + 1)
-            .unwrap_or(2024)
+            .unwrap_or_else(crate::platform::current_year)
             .to_string();
         rows.push((next_year, 0.0));
     }
@@ -403,6 +444,9 @@ pub fn table_editor(ui: &mut egui::Ui, value: &mut Value, field: &str) -> bool {
 
 /// Format a dollar value with thousands separators: "$1,234,567" or "-$42".
 pub(crate) fn fmt_dollars(v: f64) -> String {
+    // Round, not truncate: an axis mark computed as 999999.9999999 must
+    // read "$1,000,000".  Rounding first also keeps "-$0" from appearing.
+    let v = v.round();
     let sign = if v < 0.0 { "-" } else { "" };
     let s = (v.abs() as i64).to_string();
     let with_commas = s
@@ -424,6 +468,8 @@ pub(crate) fn dollar_plot(
     egui_plot::Plot::new(id)
         .height(height)
         .legend(egui_plot::Legend::default())
+        // axis labels read "$1,000,000" rather than "1000000"
+        .y_axis_formatter(|mark, _range| fmt_dollars(mark.value))
         .label_formatter(|pos| match pos {
             egui_plot::HoverPosition::NearDataPoint {
                 plot_name,
@@ -449,11 +495,16 @@ pub fn plot_datasets(
     datasets: &[accounts::PlotDataSet],
     title: &str,
     height: f32,
+    convert: impl Fn(u32, f64) -> f64,
 ) {
     ui.label(title);
     dollar_plot(id, height).show(ui, |plot_ui| {
         for ds in datasets {
-            let points: egui_plot::PlotPoints = ds.data.iter().map(|p| [p.x as f64, p.y]).collect();
+            let points: egui_plot::PlotPoints = ds
+                .data
+                .iter()
+                .map(|p| [p.x as f64, convert(p.x, p.y)])
+                .collect();
             plot_ui.line(egui_plot::Line::new(&ds.label, points));
         }
     });
@@ -490,7 +541,15 @@ mod tests {
     #[test]
     fn year_input_round_trips_through_display() {
         // to_string(parse(s)) == s for every accepted form
-        for s in ["2025", "yearRetire", "yearEnd", "yearStart+5", "yearDie-2"] {
+        for s in [
+            "2025",
+            "yearRetire",
+            "yearEnd",
+            "yearStart+5",
+            "yearDie-2",
+            "spouseRetire",
+            "spouseDie-1",
+        ] {
             let parsed = parse_year_input(s).unwrap();
             assert_eq!(year_input_to_string(&parsed), s, "round-trip of {s}");
         }
@@ -509,10 +568,14 @@ mod tests {
     #[test]
     fn fmt_dollars_formats_with_separators_and_sign() {
         assert_eq!(fmt_dollars(0.0), "$0");
-        assert_eq!(fmt_dollars(1234567.89), "$1,234,567");
+        assert_eq!(fmt_dollars(1234567.89), "$1,234,568");
         assert_eq!(fmt_dollars(-42.0), "-$42");
         assert_eq!(fmt_dollars(999.0), "$999");
         assert_eq!(fmt_dollars(1000.0), "$1,000");
+        // values a hair off a round number (as axis marks can be) round to it
+        assert_eq!(fmt_dollars(999999.9999999), "$1,000,000");
+        assert_eq!(fmt_dollars(-0.2), "$0");
+        assert_eq!(fmt_dollars(-2500000.4), "-$2,500,000");
     }
 
     use egui_kittest::kittest::Queryable;

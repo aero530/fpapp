@@ -16,8 +16,44 @@
       "taxableIncomePercentage": {
         "low": 50.0,
         "high": 85.0
-      }
-    }
+      },
+      "benefitCutYear": null,
+      "benefitCutPercent": 0.0,
+      "wageGrowth": 1.0
+    },
+    "cash": {
+      "buffer": 20000.0,
+      "sweepTo": "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4",
+      "coverShortfalls": true,
+      "shortfallOrder": [],
+      "starting": 0.0,
+      "shortfallStrategy": "listed"
+    },
+    "spouse": {
+      "yearBorn": 1987,
+      "ageRetire": 62,
+      "ageDie": 92
+    },
+    "taxMode": "flat",
+    "filingStatus": "married_joint",
+    "taxTable": null,
+    "rules": {
+      "rmd": false,
+      "earlyWithdrawalPenalty": false,
+      "seniorBonusDeduction": true
+    },
+    "monteCarlo": {
+      "trials": 500,
+      "volatilityRatio": 2.0,
+      "mode": "random"
+    },
+    "payrollTax": false,
+    "stateTaxRate": 0.0,
+    "healthcare": {
+      "medicarePremiums": false,
+      "pre65Premium": 0.0
+    },
+    "marketDrop": null
   },
   "accounts": {
     "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1": {
@@ -29,9 +65,13 @@
       },
       "base": 100000.0,
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "raise": 3.0,
-      "notes": "Software engineer — merit raises tracked historically, 3% modeled going forward"
+      "notes": "Software engineer — merit raises tracked historically, 3% modeled going forward",
+      "owner": "self"
     },
     "b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2": {
       "type": "income",
@@ -39,17 +79,54 @@
       "table": {},
       "base": 78000.0,
       "startIn": 2025,
-      "endIn": { "base": "yearRetire", "delta": -2 },
+      "endIn": {
+        "base": "spouseRetire",
+        "delta": -1
+      },
       "raise": "inflationBase",
+      "owner": "spouse",
       "notes": "Plans to stop working two years before Alex"
     },
     "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3": {
       "type": "ssa",
       "name": "Alex's Social Security",
+      "benefitSource": "estimate",
+      "workStartAge": 22,
+      "earnings": {
+        "2021": 84000.0,
+        "2022": 88000.0
+      },
+      "earningsAccounts": null,
       "base": 24000.0,
+      "cola": "inflationBase",
       "startIn": "yearRetire",
       "endIn": "yearDie",
-      "notes": "Based on estimated SSA benefit at full retirement age"
+      "spouseLink": "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5",
+      "notes": "Estimated from Alex's salary and earnings record, and reduced for claiming at retirement (65) rather than full retirement age. The base figure is only used if the benefit is switched to 'enter it myself'.",
+      "owner": "self",
+      "claimAge": null,
+      "fullRetirementAge": 67.0,
+      "incomeLink": null,
+      "statementMode": false
+    },
+    "c5c5c5c5-c5c5-c5c5-c5c5-c5c5c5c5c5c5": {
+      "type": "ssa",
+      "name": "Jordan's Social Security",
+      "benefitSource": "estimate",
+      "workStartAge": 22,
+      "earnings": {},
+      "earningsAccounts": null,
+      "base": 14000.0,
+      "cola": "inflationBase",
+      "startIn": "spouseRetire",
+      "endIn": "spouseDie",
+      "owner": "spouse",
+      "claimAge": 67,
+      "fullRetirementAge": 67.0,
+      "spouseLink": "c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3",
+      "notes": "Estimated from Jordan's salary, claimed at 67. Linked to Alex's benefit: Jordan steps up to it as a survivor.",
+      "incomeLink": null,
+      "statementMode": false
     },
     "d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4": {
       "type": "retirement",
@@ -58,9 +135,12 @@
         "2024": 125000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 5.0,
       "contributionType": "percent_of_income",
       "yearlyReturn": 7.0,
@@ -72,23 +152,50 @@
         "amount": 50.0,
         "limit": 6.0
       },
-      "notes": "Employer matches 50% of contributions up to 6% of salary"
+      "notes": "Employer matches 50% of contributions up to 6% of salary. In retirement it covers whatever income does not.",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "employerContributions": null,
+      "owner": "self",
+      "contributionLimit": null,
+      "catchUp": null,
+      "conversion": null,
+      "returnGlide": null,
+      "catchUp6063": null,
+      "limitShared": null
     },
     "e5e5e5e5-e5e5-e5e5-e5e5-e5e5e5e5e5e5": {
       "type": "retirement",
       "name": "Traditional IRA",
       "table": {},
       "startIn": "yearStart",
-      "endIn": { "base": "yearRetire", "delta": -1 },
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 7000.0,
       "contributionType": "fixed_with_inflation",
       "yearlyReturn": 6.5,
       "withdrawalType": "end_at_zero",
       "withdrawalValue": 0.0,
       "taxStatus": "contribute_pretax_taxed_when_used",
-      "notes": "Max annual contribution adjusted for inflation; draw to zero by end of life"
+      "notes": "Max annual contribution adjusted for inflation; draw to zero by end of life",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "employerContributions": null,
+      "incomeLink": null,
+      "matching": null,
+      "owner": "self",
+      "contributionLimit": null,
+      "catchUp": null,
+      "conversion": null,
+      "returnGlide": null,
+      "catchUp6063": null,
+      "limitShared": null
     },
     "f6f6f6f6-f6f6-f6f6-f6f6-f6f6f6f6f6f6": {
       "type": "hsa",
@@ -97,15 +204,22 @@
         "2024": 8000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 4150.0,
       "contributionType": "fixed",
       "employerContribution": 500.0,
       "yearlyReturn": 5.0,
       "taxStatus": "contribute_pretax_untaxed_when_used",
-      "notes": "Withdrawals driven automatically by healthcare expense accounts"
+      "notes": "Withdrawals driven automatically by healthcare expense accounts",
+      "owner": "self",
+      "coverage": "family",
+      "contributionLimit": 8550.0,
+      "catchUp": 1000.0
     },
     "a7a7a7a7-a7a7-a7a7-a7a7-a7a7a7a7a7a7": {
       "type": "college",
@@ -120,46 +234,78 @@
       "contributionValue": 6000.0,
       "contributionType": "fixed",
       "yearlyReturn": 6.0,
-      "withdrawalType": "end_at_zero",
+      "withdrawalType": "education_expenses",
       "withdrawalValue": 0.0,
       "taxStatus": "contribute_taxed_earnings_untaxed_when_used",
-      "notes": "Four-year college draw-down 2035–2038"
+      "notes": "Pays the College Tuition expense 2035–2038; anything it cannot cover comes out of cash",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null
+    },
+    "d6d6d6d6-d6d6-d6d6-d6d6-d6d6d6d6d6d6": {
+      "type": "expense",
+      "name": "College Tuition",
+      "table": {},
+      "startOut": 2035,
+      "endOut": 2038,
+      "expenseType": "fixed_with_inflation",
+      "expenseValue": 28000.0,
+      "isHealthcare": false,
+      "isEducation": true,
+      "scalesWithCol": false,
+      "notes": "Tuition, room and board in today's dollars — paid from the 529 first"
+    },
+    "e7e7e7e7-e7e7-e7e7-e7e7-e7e7e7e7e7e7": {
+      "type": "event",
+      "name": "New Roof",
+      "kind": "purchase",
+      "year": 2040,
+      "amount": 25000.0,
+      "inflates": true,
+      "taxable": false,
+      "notes": "One-off cost in today's dollars"
     },
     "b8b8b8b8-b8b8-b8b8-b8b8-b8b8b8b8b8b8": {
       "type": "expense",
       "name": "Medical Costs",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "expenseType": "fixed",
       "expenseValue": 3000.0,
       "isHealthcare": true,
       "scalesWithCol": false,
-      "notes": "Out-of-pocket medical expenses drawn from all HSA accounts automatically"
+      "notes": "Out-of-pocket medical expenses drawn from all HSA accounts automatically",
+      "isEducation": false
     },
     "c9c9c9c9-c9c9-c9c9-c9c9-c9c9c9c9c9c9": {
       "type": "expense",
       "name": "General Living Expenses",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "expenseType": "fixed_with_inflation",
       "expenseValue": 55000.0,
       "isHealthcare": false,
       "scalesWithCol": true,
-      "notes": "Food, utilities, clothing, travel — scales to 80% in retirement"
+      "notes": "Food, utilities, clothing, travel — scales to 80% in retirement",
+      "isEducation": false
     },
     "d0d0d0d0-d0d0-d0d0-d0d0-d0d0d0d0d0d0": {
       "type": "expense",
       "name": "Life Insurance Premium",
       "table": {},
       "startOut": "yearStart",
-      "endOut": "yearRetire",
+      "endOut": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "expenseType": "fixed",
       "expenseValue": 2400.0,
       "isHealthcare": false,
       "scalesWithCol": false,
-      "notes": "Term life policy; expires at retirement"
+      "notes": "Term life policy; expires at retirement",
+      "isEducation": false
     },
     "e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1": {
       "type": "loan",
@@ -189,8 +335,15 @@
       "mortgageInsurance": 1500.0,
       "ltvLimit": 80.0,
       "escrowValue": 4200.0,
+      "escrowAfterPayoff": true,
       "homeValue": 420000.0,
-      "notes": "30-year fixed; PMI drops once balance falls below 80% LTV"
+      "homeAppreciation": "inflationBase",
+      "notes": "30-year fixed; PMI drops once balance falls below 80% LTV",
+      "downPayment": 0.0,
+      "closingCosts": 0.0,
+      "saleYear": null,
+      "sellingCosts": 6.0,
+      "purchasePrice": null
     },
     "a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3": {
       "type": "savings",
@@ -199,16 +352,24 @@
         "2025": 25000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearStart",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 3000.0,
       "contributionType": "fixed",
       "yearlyReturn": 2.5,
       "withdrawalType": "fixed",
       "withdrawalValue": 5000.0,
       "taxStatus": "contribute_taxed_earnings_untaxed_when_used",
-      "notes": "6-month expense cushion; small annual top-up, minimal draws modeled"
+      "notes": "6-month expense cushion; small annual top-up, minimal draws modeled",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "costBasis": null,
+      "returnGlide": null
     },
     "b4b4b4b4-b4b4-b4b4-b4b4-b4b4b4b4b4b4": {
       "type": "savings",
@@ -217,16 +378,24 @@
         "2025": 45000.0
       },
       "startIn": "yearStart",
-      "endIn": "yearRetire",
+      "endIn": {
+        "base": "yearRetire",
+        "delta": -1
+      },
       "startOut": "yearRetire",
-      "endOut": "yearDie",
+      "endOut": "yearEnd",
       "contributionValue": 10000.0,
       "contributionType": "fixed",
       "yearlyReturn": 7.0,
       "withdrawalType": "fixed_with_inflation",
       "withdrawalValue": 15000.0,
       "taxStatus": "contribute_taxed_earnings_taxed",
-      "notes": "After-tax brokerage; earnings taxed as capital gains each year"
+      "notes": "After-tax brokerage; earnings taxed as capital gains each year. Surplus cash above the buffer is swept in here.",
+      "contributions": null,
+      "earnings": null,
+      "withdrawals": null,
+      "costBasis": null,
+      "returnGlide": null
     }
   }
 }

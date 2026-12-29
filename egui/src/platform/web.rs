@@ -13,9 +13,26 @@ use super::{FileEvent, FileIo, SaveMode};
 
 #[wasm_bindgen(module = "/src/platform/file_io.js")]
 extern "C" {
-    /// Resolves to `{name, text}`, or null when the user cancelled.
+    /// Resolves to `{name, text}`, or null when the user cancelled.  With
+    /// `remember` set the file becomes the one "Save" writes back to.
     #[wasm_bindgen(catch, js_name = openJsonFile)]
-    async fn open_json_file() -> Result<JsValue, JsValue>;
+    async fn open_json_file(remember: bool) -> Result<JsValue, JsValue>;
+
+    /// Stop treating any file as the one "Save" writes back to.
+    #[wasm_bindgen(js_name = forgetCurrentFile)]
+    fn forget_current_file_js();
+
+    /// The file just picked loaded as a plan: "Save" now writes back to it.
+    #[wasm_bindgen(js_name = acceptOpenedFile)]
+    fn accept_opened_file_js();
+
+    /// Warn before the page is left while there are unsaved edits.
+    #[wasm_bindgen(js_name = setUnsavedChanges)]
+    fn set_unsaved_changes_js(unsaved: bool);
+
+    /// Resolves to `{name}`, or null when the user cancelled.
+    #[wasm_bindgen(catch, js_name = exportTextFile)]
+    async fn export_text_file(suggested_name: String, text: String) -> Result<JsValue, JsValue>;
 
     /// Resolves to `{name}`, or null when the user cancelled.
     #[wasm_bindgen(catch, js_name = saveJsonFile)]
@@ -29,16 +46,64 @@ extern "C" {
 impl FileIo {
     /// Ask the user for a plan file and read it.
     pub fn open(&self) {
+        self.pick(true);
+    }
+
+    /// A new plan has no file: the next "Save" must ask where to put it.
+    pub fn forget_current_file(&self) {
+        forget_current_file_js();
+    }
+
+    /// The picked file turned out to be a plan.
+    pub fn accept_opened(&self) {
+        accept_opened_file_js();
+    }
+
+    /// Tell the page whether leaving it would lose edits.
+    pub fn set_unsaved(&self, unsaved: bool) {
+        set_unsaved_changes_js(unsaved);
+    }
+
+    /// Ask for a second plan file to compare against.  The file "Save" writes
+    /// back to is left alone.
+    pub fn open_comparison(&self) {
+        self.pick(false);
+    }
+
+    /// Ask where to put a CSV report and write it.
+    pub fn export(&self, suggested_name: &str, text: String) {
+        let io = self.clone();
+        let suggested_name = suggested_name.to_owned();
+        wasm_bindgen_futures::spawn_local(async move {
+            match export_text_file(suggested_name.clone(), text).await {
+                Ok(result) if is_nothing(&result) => {} // cancelled
+                Ok(result) => io.finish(FileEvent::Exported {
+                    name: field(&result, "name").unwrap_or(suggested_name),
+                }),
+                Err(err) => {
+                    io.finish(FileEvent::Failed(format!(
+                        "Failed to export file: {}",
+                        describe(&err)
+                    )));
+                }
+            }
+        });
+    }
+
+    fn pick(&self, as_plan: bool) {
         let io = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match open_json_file().await {
+            match open_json_file(as_plan).await {
                 Ok(result) if is_nothing(&result) => {} // cancelled
                 Ok(result) => match (field(&result, "name"), field(&result, "text")) {
-                    (Some(name), Some(text)) => io.finish(FileEvent::Opened {
+                    (Some(name), Some(text)) if as_plan => io.finish(FileEvent::Opened {
                         path: None,
                         name,
                         text,
                     }),
+                    (Some(name), Some(text)) => {
+                        io.finish(FileEvent::ComparisonOpened { name, text })
+                    }
                     _ => io.finish(FileEvent::Failed(String::from(
                         "Failed to open file: the browser returned no contents.",
                     ))),
@@ -100,6 +165,19 @@ fn describe(err: &JsValue) -> String {
     err.as_string()
         .or_else(|| field(err, "message"))
         .unwrap_or_else(|| String::from("the browser reported an unknown error"))
+}
+
+/// The browser build has no file beside the plan to keep a copy in; the
+/// page-leave warning covers unsaved edits instead.
+pub fn autosave(_path: &std::path::Path, _text: &str) -> std::io::Result<()> {
+    Ok(())
+}
+pub fn clear_autosave(_path: &std::path::Path) {}
+pub fn read_autosave(_path: &std::path::Path) -> Option<String> {
+    None
+}
+pub fn newer_autosave(_path: &std::path::Path) -> Option<String> {
+    None
 }
 
 /// The calendar year, from the browser's clock.

@@ -19,6 +19,7 @@ from and written to your own computer and is never uploaded anywhere.
   - Income
   - Retirement (IRA, Roth IRA, 401K)
   - Social Security
+  - Pensions and annuities
   - College Savings (529)
   - Expenses (such as grocery, car, utilities, insurance, entertainment, rent, etc.)
   - Loans (student, car, etc.)
@@ -45,7 +46,7 @@ Program Files under a different name and this package leaves it alone.
 To build the MSI locally:
 
 ```powershell
-.\installer\build.ps1            # -> target\installer\FinancialPlanner-5.1.0-x64.msi
+.\installer\build.ps1            # -> target\installer\FinancialPlanner-5.2.0-x64.msi
 .\installer\verify.ps1           # installs it, launches it, uninstalls it again
 ```
 
@@ -83,36 +84,30 @@ and the details of how saving works per browser.
 
 ## Computation Flow
 
-- Build simulation order: collect UUIDs grouped by AccountType in fixed sequence
-  (Income → Expense → HSA → Mortgage → Loan → College → Retirement → Savings → SSA),
-  sorted by account name within each type so results are deterministic.
-  SSA runs last so its taxable-benefit calculation sees all other income for
-  the year, including retirement/savings withdrawals.
-- For each account, call init(linked_dates, settings):
-    - Seeds internal year tables from historical user data
-    - Resolves the account's active date ranges
-- Main loop over each year y in [year_start, year_die]:
-  - Open year: initialize all accumulators; carry net forward from y-1
-    (zero, negative, and positive balances all roll forward)
-  - For each account (in type order):
-    - Resolve linked_value (income balance of the linked income account, if any)
-    - Call account.simulate(y, &totals, &settings, linked_value) → YearlyImpact
-      (all internal logic — earnings, contributions, withdrawals, payments,
-       expense amounts, tax treatment — is encapsulated here)
-    - Accumulate YearlyImpact into YearlyTotals immediately
-      (later accounts in the same year see the updated totals)
-  - Set totals.saving = Σ balances of Savings + Retirement accounts and
-    totals.hsa = Σ balances of HSA accounts (College balances are excluded
-    from the savings pool — they are earmarked for education)
-  - End-of-year settlement:
-    - Add income → net
-    - Deduct max(0, income_taxable) × tax_income
-      + max(0, capital_gains) × tax_capital_gains from net; record as tax_burden
-    - Deduct expense from net
-    - Deduct remaining healthcare_expense from net (zero it out;
-      HSA already covered what it could during its simulate() call)
-- Collect per-account plot data
-- Return (plot_data, yearly_totals)
+The engine (`accounts/`) runs the plan one year at a time. [accounts/README.md](accounts/README.md) has the detail; in outline:
+
+- Accounts marked closed are left out (the app does this before the engine sees the plan).
+- Validate the settings, then fix the simulation order: accounts grouped by type
+  (Income → Pension → Event → Social Security → Expense → HSA → Mortgage → Loan →
+  College → Retirement → Savings), by name within a type, so results are reproducible.
+- Initialise every account from its historical data, hand each Social Security
+  estimate its owner's earnings, and link spouses' benefits.
+- For each year from the plan's first to the later of the two deaths:
+  - Carry cash forward (the first year starts from the cash held today).
+  - Add the health-insurance premiums the plan charges itself.
+  - Simulate each account in order; each returns its effect on the year's
+    totals (income, taxable income, gains, expenses, penalties), which later
+    accounts can see. Accounts that withdraw "whatever the year needs" run last.
+  - Work out payroll tax on wages.
+  - Settle the year: tax Social Security once for the household, deposit
+    income, pay federal, state and payroll tax and penalties, pay expenses and
+    whatever healthcare and education costs the HSA and College accounts did
+    not cover, and deliver Roth conversions.
+  - Cover a cash shortfall from savings (in the chosen order, with the tax and
+    any penalty the withdrawal causes), then sweep cash above the buffer into
+    savings.
+  - Record the balance sheet: savings, HSA, College, debt, home value, net worth.
+- Return each account's chart data and the year-by-year totals.
 
 ## Data file format
 
@@ -265,3 +260,25 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Retire the deprecated tauri version (tagged `tauri-final` before removal)
 - Add a per-user Windows installer (MSI), built and verified by CI on a `v*` tag
 - Publish the web build to GitHub Pages as an online demo
+
+### v5.2.0 - 12/27/26 ###
+
+- Fix the modelling issues found in a code review (see `CODE_REVIEW.md`): Social Security indexing and household taxation, shortfall-driven withdrawals, loan and mortgage amortisation
+- Add cash rules: a buffer, sweeping surplus cash into savings, and covering shortfalls from savings
+- Add Social Security claiming age, spousal and survivor benefits, the earnings test and a benefit-cut what-if
+- Estimate Social Security benefits from earnings (or enter your own figure, or switch the benefit off)
+- Saved plans list every setting, including ones left at their default
+- Chart axes show dollar amounts with thousands separators
+- Tax brackets, standard deduction and capital-gains tiers are editable in Settings, starting from the published federal figures (2025-2027)
+- HSA accounts choose self-only or family cover and start at the federal contribution limit
+- Add a spouse / partner, federal tax brackets by filing status, contribution limits, required minimum distributions, the early-withdrawal penalty and Roth conversions
+- Add education expenses paid from college accounts, one-off events, net worth and CSV export
+- Add a plan-health summary, a today's-dollars view, Monte Carlo analysis and plan comparison to the dashboard
+- Warn before discarding unsaved changes
+- Fix the issues found in a second code review (see `CODE_REVIEW_2.md`): plan files can no longer be corrupted or overwritten by mistake, shortfall withdrawals pay the early-withdrawal penalty, Monte Carlo and Plan Health use the same test
+- Add cash on hand today, payroll and state tax, filing status that follows the household, Medicare premiums, pensions, buying and selling a home, and savings taxed when sold
+- Add a claiming-age comparison, bracket-filling Roth conversions, withdrawal order by tax type, goal seek, scenarios, returns that change with age and a market-history Monte Carlo
+- Add Social Security statement import, Cash Flow, Checks and Built-in Figures pages, undo and redo, autosave and backups, and a printable report
+- Add closed accounts, a Yearly Update page, estimating a balance forward from an old one, and rolling one account into another
+- Contribution limits can be shared across one person's accounts, with the larger catch-up at 60 to 63; add the 2025-2028 deduction for over-65s, tax on a home-sale gain, and the couple's threshold for the additional Medicare tax
+- Work after claiming raises a Social Security estimate; compare both claiming ages for a couple, with break-even ages; add a market-drop scenario

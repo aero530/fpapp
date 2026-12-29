@@ -81,6 +81,10 @@ pub enum YearSuggestion {
     YearEnd,
     /// Pull date from linked account
     IncomeLink,
+    /// When your spouse plans to retire (your own retirement year without one)
+    SpouseRetire,
+    /// When your spouse's plan ends (your own without one)
+    SpouseDie,
 }
 
 impl YearSuggestion {
@@ -95,6 +99,8 @@ impl YearSuggestion {
             Self::YearRetire => settings.year_retire(),
             Self::YearDie => settings.year_die(),
             Self::YearEnd => settings.year_end(),
+            Self::SpouseRetire => settings.spouse_year_retire(),
+            Self::SpouseDie => settings.spouse_year_die(),
             Self::IncomeLink => {
                 let range = match eval_type {
                     YearEvalType::StartIn | YearEvalType::EndIn => {

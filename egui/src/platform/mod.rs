@@ -17,12 +17,12 @@ use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::current_year;
+pub use native::{autosave, clear_autosave, current_year, newer_autosave, read_autosave};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::current_year;
+pub use web::{autosave, clear_autosave, current_year, newer_autosave, read_autosave};
 
 /// A finished file operation.
 pub enum FileEvent {
@@ -35,6 +35,15 @@ pub enum FileEvent {
     },
     Saved {
         path: Option<PathBuf>,
+        name: String,
+    },
+    /// A second plan, opened only to compare its results with the open one.
+    ComparisonOpened {
+        name: String,
+        text: String,
+    },
+    /// A report (not the plan itself) was written out.
+    Exported {
         name: String,
     },
     Failed(String),

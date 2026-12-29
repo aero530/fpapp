@@ -1,0 +1,26 @@
+# Configuration for `cargo audit` (the "Dependency audit" CI job).
+#
+# Every entry here is a known advisory the build is allowed to carry. Each one
+# needs a reason and a condition for removing it; delete the entry as soon as
+# that condition is met, so the audit goes back to failing on it.
+
+[advisories]
+ignore = [
+    # zbus 5.x: "A message with an unknown header field can cut a program off
+    # from D-Bus" (medium, 5.5). Fixed only in zbus >= 6.9.0.
+    #
+    # zbus reaches this project through one path, Linux screen-reader support:
+    #   eframe -> egui-winit -> accesskit_winit -> accesskit_unix -> zbus
+    # accesskit_unix requires zbus 5.x, including in the newest release
+    # (0.24.2, used by eframe 0.38.1), so no upgrade of eframe or of the
+    # lockfile can reach a patched zbus yet. Turning the accessibility feature
+    # off would not remove it either: egui_kittest's "eframe" feature, which
+    # the UI tests need, turns it back on.
+    #
+    # Exposure: Linux desktop builds only. The Windows installer and the web
+    # build do not contain zbus. The effect is losing the D-Bus connection,
+    # which this app uses for nothing but accessibility.
+    #
+    # Remove when accesskit_unix moves to zbus 6 and eframe picks that up.
+    "RUSTSEC-2026-0724",
+]

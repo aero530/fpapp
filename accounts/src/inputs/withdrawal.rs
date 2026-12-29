@@ -15,11 +15,15 @@ pub enum WithdrawalOptions {
     Fixed,
     /// fixed dollar amount compensated for inflation from year start (ie dollar amount is in current dollars)
     FixedWithInflation,
-    /// take money out in equal amounts each year such that the balance at endOut is zero
+    /// spread the balance over the years remaining: each year withdraws
+    /// balance / years left, so the account is empty at endOut
     EndAtZero,
-    /// cost of living fraction of total savings
-    /// take out the current cost of living * (this accounts value / total savings)
+    /// cover the year's cash shortfall, shared between the accounts using
+    /// this strategy in proportion to their opening balances
+    /// (the data-file name predates the shortfall calculation)
     ColFracOfSavings,
+    /// pay the year's outstanding education expenses (college accounts only)
+    EducationExpenses,
     /// Withdrawals are manually calculated or are none
     Other,
 }
@@ -27,6 +31,9 @@ pub enum WithdrawalOptions {
 impl WithdrawalOptions {
     /// The withdrawal amount for the year, capped by the account balance for
     /// that year (so the account can not become overdrawn).
+    ///
+    /// `opening_balance` is the account's balance at the start of the year,
+    /// before this year's earnings and contributions.
     #[allow(clippy::too_many_arguments)]
     pub fn value(
         &self,
@@ -37,9 +44,11 @@ impl WithdrawalOptions {
         value_table: &Table,
         totals: &YearlyTotals,
         tax_status: TaxStatus,
+        opening_balance: f64,
     ) -> f64 {
         let output = match self {
-            WithdrawalOptions::Other => 0_f64,
+            // education withdrawals are worked out by the college account itself
+            WithdrawalOptions::Other | WithdrawalOptions::EducationExpenses => 0_f64,
             WithdrawalOptions::Fixed => withdrawal_value,
             WithdrawalOptions::FixedWithInflation => {
                 fixed_with_inflation(withdrawal_value, year, settings)
@@ -53,39 +62,22 @@ impl WithdrawalOptions {
                 _ => 0_f64,
             },
             WithdrawalOptions::ColFracOfSavings => {
-                let prev_year = year.checked_sub(1);
-                let prev_account_value = prev_year
-                    .and_then(|py| value_table.get(py))
-                    .unwrap_or_default();
-                let prev_savings = prev_year
-                    .map(|py| totals.get_saving(py))
-                    .unwrap_or_default();
-                // The cost of living to cover excludes healthcare that HSA
-                // accounts have already paid this year (HSAs run earlier in
-                // the account order), so savings are not drawn down for costs
-                // that are already covered.
-                let covered_by_hsa = (totals.get_healthcare_expense_total(year)
-                    - totals.get_healthcare_expense(year))
-                .max(0_f64);
-                let col = (totals.get_col(year) - covered_by_hsa).max(0_f64);
-                if prev_account_value > 0_f64 && prev_savings > 0_f64 {
-                    // withdrawal from this account = cost of living this year
-                    // * fraction of total savings this account represents
-                    let gross = col * (prev_account_value / prev_savings);
+                // The runner records the year's shortfall (expenses and tax
+                // not covered by income or spare cash) and the pool of
+                // balances sharing it before any of these accounts runs.
+                let pool = totals.get_withdrawal_pool(year);
+                if pool > 0_f64 && opening_balance > 0_f64 {
+                    let share = totals.get_shortfall(year) * (opening_balance / pool).min(1_f64);
                     match tax_status {
-                        // add extra to the withdrawal to cover the income tax due on it
-                        TaxStatus::ContributePretaxTaxedWhenUsed => {
-                            if settings.tax_income < 100_f64 {
-                                gross / (1_f64 - settings.tax_income / 100_f64)
-                            } else {
-                                log::warn!(
-                                    "tax_income is {}% — skipping withdrawal tax gross-up",
-                                    settings.tax_income
-                                );
-                                gross
-                            }
-                        }
-                        _ => gross,
+                        // withdraw extra to cover the tax the withdrawal causes
+                        TaxStatus::ContributePretaxTaxedWhenUsed => settings.gross_up(
+                            year,
+                            totals.ordinary_before_ssa(year),
+                            totals.capital_gains.get(year).unwrap_or_default(),
+                            totals.ssa_benefit.get(year).unwrap_or_default(),
+                            share,
+                        ),
+                        _ => share,
                     }
                 } else {
                     0_f64
@@ -120,10 +112,14 @@ pub enum TaxStatus {
     /// Withdrawals count as income but do not to taxable income.
     /// aka 1
     ContributeTaxedEarningsTaxed,
-    // not implemented.
-    // NOT IMPLEMENTED ## 2=payed with taxed income, earnings are taxed in year taken out as capital gains, withdrawals are not taxed
-    // aka 2
-    // NotImpliemented,
+    /// Paid with taxed income, earnings are taxed in year earned as ordinary
+    /// income (bank interest, bond coupons), withdrawals are not taxed
+    ContributeTaxedEarningsTaxedAsIncome,
+    /// Paid with taxed income; nothing is taxed while the money grows, and
+    /// the growth in each withdrawal is taxed as a capital gain when it is
+    /// taken out (a brokerage account that is bought and held).  Savings
+    /// accounts only: they keep track of what was paid in.
+    ContributeTaxedGainsTaxedWhenSold,
     /// Paid with pretax income and taxed in year of use as income
     ///
     /// Contributions count as an expense (will be subtracted from net for the year).
@@ -166,7 +162,8 @@ mod tests {
                 None,
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000_f64
             ),
             500_f64
         );
@@ -181,7 +178,8 @@ mod tests {
                 None,
                 &empty,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000_f64
             ),
             0_f64
         );
@@ -202,7 +200,8 @@ mod tests {
                 None,
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000_f64
             ),
             814.447,
             epsilon = 0.001
@@ -228,104 +227,106 @@ mod tests {
                 range,
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000_f64
             ),
             2000_f64
         );
     }
 
-    #[test]
-    fn withdrawal_cost_of_living() {
-        let settings = test_settings_values();
-        let table = value_table(&[(2009, 500.0), (2010, 10000.0)]);
+    /// Totals for a year with a recorded shortfall and withdrawal pool
+    fn shortfall_totals(shortfall: f64, pool: f64) -> YearlyTotals {
         let mut totals = YearlyTotals::new();
-        totals.add_year(2009, false).unwrap();
-        totals.set_saving(2009, 1000.0);
         totals.add_year(2010, false).unwrap();
         totals.update(
             2010,
             YearlyImpact {
-                col: 1000.0,
+                expense: shortfall,
                 ..Default::default()
             },
         );
+        totals.snapshot_shortfall(2010, &test_settings_values(), pool);
+        totals
+    }
 
-        // col * (prev value / prev savings) = 1000 * 0.5 = 500 (untaxed)
+    fn shortfall_withdrawal(
+        table: &Table,
+        totals: &YearlyTotals,
+        tax_status: TaxStatus,
+        opening_balance: f64,
+    ) -> f64 {
+        WithdrawalOptions::ColFracOfSavings.value(
+            0_f64,
+            2010,
+            &test_settings_values(),
+            None,
+            table,
+            totals,
+            tax_status,
+            opening_balance,
+        )
+    }
+
+    #[test]
+    fn withdrawal_covers_share_of_shortfall() {
+        let table = value_table(&[(2010, 10000.0)]);
+        // this account holds half of the pool sharing a 1000 shortfall
+        let totals = shortfall_totals(1000.0, 20000.0);
         assert_approx_eq!(
             f64,
-            WithdrawalOptions::ColFracOfSavings.value(
-                0_f64,
-                2010,
-                &settings,
-                None,
+            shortfall_withdrawal(
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000.0
             ),
             500_f64
         );
         // grossed up for 20% income tax: 500 / 0.8 = 625
         assert_approx_eq!(
             f64,
-            WithdrawalOptions::ColFracOfSavings.value(
-                0_f64,
-                2010,
-                &settings,
-                None,
+            shortfall_withdrawal(
                 &table,
                 &totals,
-                TaxStatus::ContributePretaxTaxedWhenUsed
+                TaxStatus::ContributePretaxTaxedWhenUsed,
+                10000.0
             ),
-            625_f64
+            625_f64,
+            epsilon = 0.01
         );
     }
 
     #[test]
-    fn withdrawal_cost_of_living_excludes_hsa_covered_healthcare() {
-        // Healthcare already paid by an HSA must not also be funded from savings.
-        let settings = test_settings_values();
-        let table = value_table(&[(2009, 500.0), (2010, 10000.0)]);
-        let mut totals = YearlyTotals::new();
-        totals.add_year(2009, false).unwrap();
-        totals.set_saving(2009, 1000.0);
-        totals.add_year(2010, false).unwrap();
-        // 600 of ordinary cost of living
-        totals.update(
-            2010,
-            YearlyImpact {
-                col: 600.0,
-                ..Default::default()
-            },
-        );
-        // 400 of healthcare expenses ...
-        totals.update(
-            2010,
-            YearlyImpact {
-                healthcare_expense: 400.0,
-                col: 400.0,
-                ..Default::default()
-            },
-        );
-        // ... fully covered by an HSA withdrawal
-        totals.update(
-            2010,
-            YearlyImpact {
-                healthcare_expense: -400.0,
-                ..Default::default()
-            },
-        );
-
-        // effective col = 1000 - 400 covered = 600; withdrawal = 600 * 0.5
+    fn withdrawal_is_zero_without_a_shortfall_or_pool() {
+        let table = value_table(&[(2010, 10000.0)]);
+        let roth = TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed;
+        // income covers everything
+        let totals = shortfall_totals(0.0, 20000.0);
         assert_approx_eq!(
             f64,
-            WithdrawalOptions::ColFracOfSavings.value(
-                0_f64,
-                2010,
-                &settings,
-                None,
+            shortfall_withdrawal(&table, &totals, roth, 10000.0),
+            0_f64
+        );
+        // no pool recorded (the runner never snapshotted this year)
+        let totals = YearlyTotals::new();
+        assert_approx_eq!(
+            f64,
+            shortfall_withdrawal(&table, &totals, roth, 10000.0),
+            0_f64
+        );
+    }
+
+    #[test]
+    fn withdrawal_for_shortfall_is_capped_at_the_balance() {
+        let table = value_table(&[(2010, 300.0)]);
+        let totals = shortfall_totals(1000.0, 300.0);
+        assert_approx_eq!(
+            f64,
+            shortfall_withdrawal(
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                300.0
             ),
             300_f64
         );
@@ -345,7 +346,8 @@ mod tests {
                 None,
                 &table,
                 &totals,
-                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed
+                TaxStatus::ContributeTaxedEarningsUntaxedWhenUsed,
+                10000_f64
             ),
             0_f64
         );

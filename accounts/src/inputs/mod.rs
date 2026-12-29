@@ -8,6 +8,7 @@ mod expense;
 mod payment;
 mod percent;
 mod settings;
+mod tax;
 mod withdrawal;
 mod year;
 
@@ -16,6 +17,7 @@ pub use expense::*;
 pub use payment::*;
 pub use percent::*;
 pub use settings::*;
+pub use tax::*;
 pub use withdrawal::*;
 pub use year::*;
 
@@ -58,7 +60,22 @@ pub mod test_fixtures {
                     low: 50_f64,
                     high: 80_f64,
                 },
+                benefit_cut_year: None,
+                benefit_cut_percent: 0_f64,
+                wage_growth: 1_f64,
             },
+            cash: Default::default(),
+            spouse: None,
+            tax_mode: Default::default(),
+            filing_status: Default::default(),
+            tax_table: None,
+            payroll_tax: false,
+            state_tax_rate: 0.0,
+            healthcare: Default::default(),
+            rules: Default::default(),
+            market_drop: None,
+            monte_carlo: Default::default(),
+            return_shocks: Default::default(),
         }
     }
 }

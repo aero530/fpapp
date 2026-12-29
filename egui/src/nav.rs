@@ -2,11 +2,13 @@ use eframe::egui;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::app::{FpApp, Page};
+use crate::app::{FpApp, Page, PendingAction};
 use crate::platform::{self, SaveMode};
 
 const ACCOUNT_TYPES: &[(&str, &str)] = &[
     ("income", "Income"),
+    ("pension", "Pension / Annuity"),
+    ("event", "One-off Events"),
     ("ssa", "SSA"),
     ("retirement", "Retirement"),
     ("hsa", "HSA"),
@@ -16,6 +18,80 @@ const ACCOUNT_TYPES: &[(&str, &str)] = &[
     ("mortgage", "Mortgage"),
     ("savings", "Savings"),
 ];
+
+/// The bar across the top: file commands, undo and redo, and the offer to
+/// bring back edits that were never saved
+pub fn show_top_bar(app: &mut FpApp, ui: &mut egui::Ui) {
+    egui::Panel::top("top_bar").show(ui, |ui| {
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New").clicked() {
+                request_new(app);
+            }
+            if ui.button("Open...").clicked() {
+                request_open(app);
+            }
+            let can_save = !app.data.is_null();
+            if ui
+                .add_enabled(can_save, egui::Button::new("Save"))
+                .clicked()
+            {
+                save_file(app);
+            }
+            if ui
+                .add_enabled(can_save, egui::Button::new("Save As..."))
+                .clicked()
+            {
+                save_file_as(app);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(app.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text("Take back the last edit (Ctrl+Z)")
+                .clicked()
+            {
+                app.undo();
+            }
+            if ui
+                .add_enabled(app.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text("Put back the edit Undo took away (Ctrl+Y)")
+                .clicked()
+            {
+                app.redo();
+            }
+            if app.modified {
+                ui.separator();
+                ui.weak("● Unsaved changes");
+            }
+            if app.autosave_waiting {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 150, 40),
+                    "Edits from an earlier session were never saved:",
+                );
+                if ui
+                    .button("Restore edits")
+                    .on_hover_text(
+                        "Load the edits you made last time and did not save. The file itself changes only when you Save.",
+                    )
+                    .clicked()
+                {
+                    app.restore_autosave();
+                }
+                if ui
+                    .button("Discard edits")
+                    .on_hover_text(
+                        "Delete those unsaved edits for good and keep the plan as it was last saved",
+                    )
+                    .clicked()
+                {
+                    app.discard_autosave();
+                }
+            }
+        });
+        ui.add_space(3.0);
+    });
+}
 
 pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
     egui::Panel::left("nav_panel")
@@ -31,18 +107,108 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                 app.selected = Page::Dashboard;
             }
             if ui
+                .selectable_label(app.selected == Page::CashFlow, "💰  Cash Flow")
+                .clicked()
+            {
+                app.selected = Page::CashFlow;
+            }
+            let problems = app.warnings.len()
+                + app.error.is_some() as usize
+                + app.file_error.is_some() as usize;
+            let checks_label = if problems > 0 {
+                format!("⚠  Checks ({})", problems)
+            } else {
+                String::from("✔  Checks")
+            };
+            if ui
+                .selectable_label(app.selected == Page::Checks, checks_label)
+                .clicked()
+            {
+                app.selected = Page::Checks;
+            }
+            if ui
+                .selectable_label(app.selected == Page::YearlyUpdate, "🗓  Yearly Update")
+                .on_hover_text("Enter this year's balance for every account on one page")
+                .clicked()
+            {
+                app.selected = Page::YearlyUpdate;
+            }
+            if ui
                 .selectable_label(app.selected == Page::Settings, "⚙  Settings")
                 .clicked()
             {
                 app.selected = Page::Settings;
             }
+            if ui
+                .selectable_label(app.selected == Page::Figures, "📖  Built-in Figures")
+                .clicked()
+            {
+                app.selected = Page::Figures;
+            }
 
             ui.separator();
+
+            // Footer with the messages, laid out first so it always stays on
+            // screen; the account tree takes what is left.  Drag its top edge to
+            // resize it; it scrolls once the messages outgrow it.
+            egui::Panel::bottom("nav_footer")
+                .resizable(true)
+                .default_size(150.0)
+                .min_size(40.0)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("nav_footer_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                    let error_color = egui::Color32::from_rgb(220, 60, 60);
+                    if let Some(err) = &app.file_error.clone() {
+                        ui.add_space(4.0);
+                        ui.colored_label(error_color, format!("⚠ {}", err));
+                    }
+                    if let Some(err) = &app.error.clone() {
+                        ui.add_space(4.0);
+                        ui.colored_label(error_color, format!("⚠ {}", err));
+                    }
+                    if let (None, None, Some(status)) =
+                        (&app.file_error, &app.error, &app.status.clone())
+                    {
+                        // Confirmation for the last file operation.  Mostly for the web
+                        // build, where a save is otherwise silent.
+                        ui.add_space(4.0);
+                        ui.weak(status);
+                    }
+
+                    // Engine warnings from the last analysis (misconfigurations that
+                    // were worked around rather than aborting the run)
+                    if !app.warnings.is_empty() {
+                        const MAX_SHOWN: usize = 2;
+                        let warning_color = egui::Color32::from_rgb(220, 150, 40);
+                        ui.add_space(4.0);
+                        for warning in app.warnings.iter().take(MAX_SHOWN) {
+                            ui.colored_label(warning_color, format!("⚠ {}", warning));
+                        }
+                        if app.warnings.len() > MAX_SHOWN {
+                            // the rest stay one click away instead of being dropped
+                            egui::CollapsingHeader::new(format!(
+                                "… and {} more",
+                                app.warnings.len() - MAX_SHOWN
+                            ))
+                            .id_salt("more_warnings")
+                            .show(ui, |ui| {
+                                for warning in app.warnings.iter().skip(MAX_SHOWN) {
+                                    ui.colored_label(warning_color, format!("⚠ {}", warning));
+                                }
+                            });
+                        }
+                    }
+                        });
+                });
 
             // Scrollable account tree
             egui::ScrollArea::vertical()
                 .id_salt("nav_scroll")
-                .max_height(ui.available_height() - 48.0)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
@@ -63,12 +229,25 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                                 String,
                                 Vec<(String, String)>,
                             > = std::collections::HashMap::new();
+                            // closed accounts are kept for their history and
+                            // stay out of the way unless asked for
+                            let mut closed = 0;
                             if let Some(accounts) = app.data["accounts"].as_object() {
                                 for (uuid, v) in accounts {
+                                    let is_closed = crate::upkeep::is_closed(v);
+                                    closed += is_closed as usize;
+                                    if is_closed && !app.show_closed {
+                                        continue;
+                                    }
                                     if let Some(type_key) = v["type"].as_str() {
+                                        let name = v["name"].as_str().unwrap_or("Unnamed");
                                         groups.entry(type_key.to_string()).or_default().push((
                                             uuid.clone(),
-                                            v["name"].as_str().unwrap_or("Unnamed").to_string(),
+                                            if is_closed {
+                                                format!("{} (closed)", name)
+                                            } else {
+                                                name.to_string()
+                                            },
                                         ));
                                     }
                                 }
@@ -99,60 +278,18 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                                         }
                                     });
                             }
+                            if closed > 0 {
+                                ui.add_space(6.0);
+                                ui.checkbox(
+                                    &mut app.show_closed,
+                                    format!("Show closed accounts ({})", closed),
+                                )
+                                .on_hover_text(
+                                    "Closed accounts are left out of the plan and kept for their history",
+                                );
+                            }
                         }); // Frame
                 });
-
-            // Pinned footer with New / Open / Save
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("New").clicked() {
-                    new_file(app);
-                }
-                if ui.button("Open...").clicked() {
-                    open_file(app);
-                }
-            });
-            let can_save = !app.data.is_null();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save"))
-                    .clicked()
-                {
-                    save_file(app);
-                }
-                if ui
-                    .add_enabled(can_save, egui::Button::new("Save As..."))
-                    .clicked()
-                {
-                    save_file_as(app);
-                }
-            });
-
-            if let Some(err) = &app.error.clone() {
-                ui.add_space(4.0);
-                ui.colored_label(egui::Color32::from_rgb(220, 60, 60), format!("⚠ {}", err));
-            } else if let Some(status) = &app.status.clone() {
-                // Confirmation for the last file operation.  Mostly for the web
-                // build, where a save is otherwise silent.
-                ui.add_space(4.0);
-                ui.weak(status);
-            }
-
-            // Engine warnings from the last analysis (misconfigurations that
-            // were worked around rather than aborting the run)
-            if !app.warnings.is_empty() {
-                const MAX_SHOWN: usize = 4;
-                ui.add_space(4.0);
-                for warning in app.warnings.iter().take(MAX_SHOWN) {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(220, 150, 40),
-                        format!("⚠ {}", warning),
-                    );
-                }
-                if app.warnings.len() > MAX_SHOWN {
-                    ui.weak(format!("… and {} more", app.warnings.len() - MAX_SHOWN));
-                }
-            }
         });
 }
 
@@ -170,22 +307,56 @@ fn default_plan(year_start: u32) -> serde_json::Value {
             "retirementCostOfLiving": 80.0,
             "ssa": {
                 "breakpoints": { "low": 25000.0, "high": 34000.0 },
-                "taxableIncomePercentage": { "low": 50.0, "high": 85.0 }
+                "taxableIncomePercentage": { "low": 50.0, "high": 85.0 },
+                "wageGrowth": 1.0
+            },
+            // a new plan draws on savings when cash runs short; choosing an
+            // account to sweep surplus cash into is left to the user
+            "cash": {
+                "starting": 0.0,
+                "buffer": 0.0,
+                "sweepTo": null,
+                "coverShortfalls": true,
+                "shortfallStrategy": "listed",
+                "shortfallOrder": []
             }
         },
         "accounts": {}
     })
 }
 
+/// "New", unless that would throw away unsaved edits — then ask first.
+pub fn request_new(app: &mut FpApp) {
+    if app.modified {
+        app.pending = Some(PendingAction::New);
+    } else {
+        new_file(app);
+    }
+}
+
+/// "Open...", unless that would throw away unsaved edits — then ask first.
+pub fn request_open(app: &mut FpApp) {
+    if app.modified {
+        app.pending = Some(PendingAction::Open);
+    } else {
+        open_file(app);
+    }
+}
+
 /// Start a new plan with sensible default settings and no accounts.
 pub fn new_file(app: &mut FpApp) {
+    app.mark_loaded();
     app.data = default_plan(platform::current_year());
     app.file_path = None;
     app.file_name = None;
     app.selected = Page::Settings;
     app.error = None;
+    app.file_error = None;
     app.status = None;
+    app.comparison = None;
     app.dirty = true;
+    // "Save" must ask where to put the new plan, not write over the last file
+    app.file_io.forget_current_file();
 }
 
 /// Ask for a plan file.  The read lands in `FpApp` via the file-event queue —
@@ -204,7 +375,8 @@ pub fn save_file_as(app: &mut FpApp) {
 }
 
 fn request_save(app: &mut FpApp, mode: SaveMode) {
-    match serde_json::to_string_pretty(&app.data) {
+    // written with every setting the engine knows, so the file shows them all
+    match serde_json::to_string_pretty(&crate::analyze::with_defaults(&app.data)) {
         Ok(json) => {
             app.file_io.save(
                 mode,
@@ -214,7 +386,7 @@ fn request_save(app: &mut FpApp, mode: SaveMode) {
             );
         }
         Err(e) => {
-            app.error = Some(format!("Failed to serialize data: {}", e));
+            app.file_error = Some(format!("Failed to serialize data: {}", e));
         }
     }
 }
@@ -230,7 +402,23 @@ fn add_account(app: &mut FpApp, account_type: &str) {
         app.data["accounts"] = json!({});
     }
     let uuid = Uuid::new_v4().to_string();
-    let account = default_account(account_type);
+    let mut account = default_account(account_type);
+    if account_type == "hsa" {
+        // a new HSA starts capped at the federal limit for the plan's first year
+        let year_start = app.data["settings"]["yearStart"].as_u64().unwrap_or(0) as u32;
+        let (limit, catch_up) =
+            accounts::federal_hsa_limit(accounts::HsaCoverage::SelfOnly, year_start);
+        account["contributionLimit"] = json!(limit);
+        account["catchUp"] = json!(catch_up);
+    }
+    if account_type == "ssa"
+        && let Some(born) = app.data["settings"]["yearBorn"].as_u64()
+    {
+        // full retirement age depends on the birth year
+        let fra = accounts::full_retirement_age(born as u32);
+        account["fullRetirementAge"] = json!(fra);
+        account["claimAge"] = json!(fra.ceil() as u32);
+    }
     if let Some(accounts) = app.data["accounts"].as_object_mut() {
         accounts.insert(uuid.clone(), account);
         app.selected = Page::Account(uuid);
@@ -246,15 +434,50 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "table": {},
             "base": 0.0,
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            // year ranges are inclusive: the last working year is the one
+            // before retirement, when withdrawals and benefits begin
+            "endIn": {"base": "yearRetire", "delta": -1},
             "raise": 3.0,
+            "owner": "self",
             "notes": null
         }),
-        // no "table": the SSA account has no historical-data field in the engine
+        "pension" => json!({
+            "type": "pension",
+            "name": "New Pension",
+            "owner": "self",
+            "amount": 12000.0,
+            "inflatesUntilStart": true,
+            "startIn": "yearRetire",
+            "cola": 0.0,
+            "survivorPercent": 0.0,
+            "taxable": true,
+            "notes": null
+        }),
+        "event" => json!({
+            "type": "event",
+            "name": "New Event",
+            "kind": "purchase",
+            "year": {"base": "yearStart", "delta": 1},
+            "amount": 10000.0,
+            "inflates": true,
+            "taxable": false,
+            "notes": null
+        }),
+        // no "table": the SSA account has no historical-data field in the
+        // engine.  A new one works its benefit out from the plan's income.
         "ssa" => json!({
             "type": "ssa",
             "name": "Social Security",
             "base": 0.0,
+            "benefitSource": "estimate",
+            "workStartAge": 22,
+            "earnings": {},
+            "earningsAccounts": null,
+            "statementMode": false,
+            "claimAge": 67,
+            "fullRetirementAge": 67.0,
+            "owner": "self",
+            "cola": "inflationBase",
             "startIn": "yearRetire",
             "endIn": "yearDie",
             "notes": null
@@ -264,9 +487,9 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Retirement",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 10000.0,
             "contributionType": "fixed",
             "yearlyReturn": 6.0,
@@ -282,14 +505,20 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New HSA",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearStart",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 3000.0,
             "contributionType": "fixed",
             "employerContribution": 0.0,
             "yearlyReturn": 5.0,
             "taxStatus": "contribute_pretax_untaxed_when_used",
+            "owner": "self",
+            "coverage": "self_only",
+            // replaced with the federal limit for the plan's first year
+            // when the account is added
+            "contributionLimit": 4400.0,
+            "catchUp": 1000.0,
             "notes": null
         }),
         "college" => json!({
@@ -314,10 +543,11 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Expense",
             "table": {},
             "startOut": "yearStart",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "expenseType": "fixed_with_inflation",
             "expenseValue": 1000.0,
             "isHealthcare": false,
+            "isEducation": false,
             "scalesWithCol": true,
             "notes": null
         }),
@@ -345,7 +575,14 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "mortgageInsurance": 0.0,
             "ltvLimit": 80.0,
             "escrowValue": 300.0,
+            "escrowAfterPayoff": true,
             "homeValue": 400000.0,
+            "homeAppreciation": "inflationBase",
+            "downPayment": 0.0,
+            "closingCosts": 0.0,
+            "saleYear": null,
+            "sellingCosts": 6.0,
+            "purchasePrice": null,
             "notes": null
         }),
         "savings" => json!({
@@ -353,15 +590,17 @@ fn default_account(account_type: &str) -> serde_json::Value {
             "name": "New Savings",
             "table": {},
             "startIn": "yearStart",
-            "endIn": "yearRetire",
+            "endIn": {"base": "yearRetire", "delta": -1},
             "startOut": "yearRetire",
-            "endOut": "yearDie",
+            "endOut": "yearEnd",
             "contributionValue": 5000.0,
             "contributionType": "fixed",
             "yearlyReturn": 5.0,
             "withdrawalType": "end_at_zero",
             "withdrawalValue": 0.0,
             "taxStatus": "contribute_taxed_earnings_taxed",
+            "costBasis": null,
+            "returnGlide": null,
             "notes": null
         }),
         _ => json!({"type": account_type, "name": "New Account"}),
@@ -380,6 +619,20 @@ mod tests {
         let data: accounts::UserData<accounts::SimAccount> =
             serde_json::from_value(plan).expect("default plan does not deserialize");
         accounts::run(data).expect("default plan does not simulate");
+    }
+
+    #[test]
+    fn default_templates_do_not_overlap_work_and_retirement() {
+        // Year ranges are inclusive, so money must stop flowing in the year
+        // before withdrawals and benefits begin at yearRetire.
+        let last_working_year = json!({"base": "yearRetire", "delta": -1});
+        for type_key in ["income", "retirement", "hsa", "savings"] {
+            assert_eq!(
+                default_account(type_key)["endIn"],
+                last_working_year,
+                "{type_key}"
+            );
+        }
     }
 
     #[test]

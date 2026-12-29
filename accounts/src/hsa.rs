@@ -6,6 +6,24 @@ use crate::inputs::fixed_with_inflation;
 
 use super::*;
 
+/// Who the health plan behind an HSA covers: sets the federal limit
+#[derive(Debug, Default, Copy, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HsaCoverage {
+    #[default]
+    SelfOnly,
+    Family,
+}
+
+/// The federal contribution limit for that cover in `year`, and the
+/// catch-up allowance from age 55
+pub fn federal_hsa_limit(coverage: HsaCoverage, year: u32) -> (f64, f64) {
+    (
+        rules::hsa_limit(coverage == HsaCoverage::Family, year),
+        rules::HSA_CATCH_UP,
+    )
+}
+
 /// Health Savings Account
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +40,7 @@ pub struct Hsa {
     start_out: YearInput,
     /// Calendar year when money stops being withdrawn from this account
     end_out: YearInput,
-    /// Amount put into this account every year.  Numbers less than 100 are assumed to be a percentage. [in today's dollars]
+    /// Amount put into this account every year.  A dollar amount or a percentage, as the contribution type says. [dollar amounts in today's dollars]
     contribution_value: f64,
     /// Determines how to interpret yearly_contribution
     contribution_type: ContributionOptions,
@@ -34,6 +52,20 @@ pub struct Hsa {
     /// Only contribute_pretax_untaxed_when_used (the actual HSA tax treatment)
     /// is supported; validated in init.
     tax_status: TaxStatus,
+    /// Whose account this is: sets the age used for the catch-up allowance
+    #[serde(default)]
+    owner: Owner,
+    /// Self-only or family cover.  The limit below is what is applied; this
+    /// records which federal limit it is meant to follow.
+    #[serde(default)]
+    coverage: HsaCoverage,
+    /// Yearly limit on contributions, yours and your employer's together
+    /// [in today's dollars]
+    #[serde(default)]
+    contribution_limit: Option<f64>,
+    /// Extra contribution allowed from age 55 [in today's dollars]
+    #[serde(default)]
+    catch_up: Option<f64>,
     /// General information to store with this account
     notes: Option<String>,
     // The following items are used when running the program and are not stored with the user data
@@ -69,8 +101,28 @@ impl Account for Hsa {
         }
         require_non_negative(self.contribution_value, "contribution value")?;
         require_non_negative(self.employer_contribution, "employer contribution")?;
+        if let Some(limit) = self.contribution_limit {
+            require_non_negative(limit, "contribution limit")?;
+            let (federal, _) = federal_hsa_limit(self.coverage, settings.year_start());
+            if limit > federal + 0.5 {
+                log::warn!(
+                    "HSA account '{}' has a contribution limit of ${:.0}, above the federal limit of ${:.0} for {} cover",
+                    self.name,
+                    limit,
+                    federal,
+                    match self.coverage {
+                        HsaCoverage::SelfOnly => "self-only",
+                        HsaCoverage::Family => "family",
+                    }
+                );
+            }
+        }
+        if let Some(catch_up) = self.catch_up {
+            require_non_negative(catch_up, "catch-up contribution")?;
+        }
         require_rate_above_neg_100(self.yearly_return.value(settings), "yearly return")?;
         self.table.validate_non_negative()?;
+        warn_if_stale(&self.table, &self.name, settings);
         self.analysis = SavingsTables::new(&self.table, &None, &None, &None, &None);
         self.dates = Dates {
             year_in: self.get_range_in(settings, linked_dates),
@@ -102,7 +154,7 @@ impl Account for Hsa {
         })
     }
     fn get_plot_data(&self) -> Vec<PlotDataSet> {
-        self.analysis.get_plot_data()
+        self.analysis.get_matching_plot_data()
     }
     fn simulate(
         &mut self,
@@ -125,32 +177,52 @@ impl Account for Hsa {
         }
 
         // Calculate earnings
-        result.earning =
-            self.analysis.value.get(year).unwrap() * (self.yearly_return.value(settings) / 100.0); // calculate earnings from interest
+        result.earning = self.analysis.value.get(year).unwrap()
+            * (settings.investment_return(self.yearly_return.value(settings), year) / 100.0);
 
         // Add earnings to earnings and value tables
-        self.analysis.earnings.update(year, result.earning);
+        self.analysis.earnings.insert(year, result.earning);
         self.analysis.value.update(year, result.earning);
 
         // Calculate contribution
         if year_in.contains(year) {
             result.contribution = self.contribution_type.value(
                 self.contribution_value,
-                totals.get_income(year),
+                totals.get_earned_income(year),
                 year,
                 settings,
             );
-            result.employer_contribution =
-                fixed_with_inflation(self.employer_contribution, year, settings);
+            // The employer amount follows the same indexing as your own
+            // contribution: it grows with inflation only when the
+            // contribution type is Fixed + Inflation.
+            result.employer_contribution = match self.contribution_type {
+                ContributionOptions::FixedWithInflation => {
+                    fixed_with_inflation(self.employer_contribution, year, settings)
+                }
+                _ => self.employer_contribution,
+            };
+            // The statutory limit covers both contributions; the employer's
+            // comes first and yours fills what is left
+            if let Some(limit) = self.contribution_limit {
+                let catch_up = if settings.age_of(self.owner, year) >= rules::HSA_CATCH_UP_AGE {
+                    self.catch_up.unwrap_or_default()
+                } else {
+                    0_f64
+                };
+                // the limit is indexed; the catch-up is fixed in law
+                let cap = fixed_with_inflation(limit, year, settings) + catch_up;
+                result.employer_contribution = result.employer_contribution.min(cap);
+                result.contribution = result.contribution.min(cap - result.employer_contribution);
+            }
         }
 
         // Add contribution to contribution and value tables
         self.analysis
             .contributions
-            .update(year, result.contribution + result.employer_contribution);
+            .insert(year, result.contribution);
         self.analysis
             .employer_contributions
-            .update(year, result.employer_contribution);
+            .insert(year, result.employer_contribution);
         self.analysis
             .value
             .update(year, result.contribution + result.employer_contribution);
@@ -169,7 +241,7 @@ impl Account for Hsa {
         }
 
         // Add withdrawal to withdrawal table and subtract from value tables
-        self.analysis.withdrawals.update(year, result.withdrawal);
+        self.analysis.withdrawals.insert(year, result.withdrawal);
         self.analysis.value.update(year, -result.withdrawal);
 
         // HSA tax treatment (the only supported status, validated in init):
@@ -183,6 +255,7 @@ impl Account for Hsa {
             income_taxable: -result.contribution,
             capital_gains: 0_f64,
             income: 0_f64,
+            ..Default::default()
         })
     }
 }
@@ -206,6 +279,10 @@ mod tests {
             employer_contribution: 0.0,
             yearly_return: PercentInput::ConstantFloat(0.0),
             tax_status: TaxStatus::ContributePretaxUntaxedWhenUsed,
+            owner: Owner::Primary,
+            coverage: HsaCoverage::SelfOnly,
+            contribution_limit: None,
+            catch_up: None,
             notes: None,
             analysis: SavingsTables::default(),
             dates: Dates::default(),
@@ -249,6 +326,42 @@ mod tests {
     }
 
     #[test]
+    fn hsa_employer_contribution_follows_the_contribution_type() {
+        // 5% test inflation, one year after year_start
+        let settings = test_settings_values();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2001, false).unwrap();
+
+        let mut account = test_account();
+        account.employer_contribution = 1000.0;
+        account.init(None, &settings).unwrap();
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        // Fixed: the employer amount stays nominal, and is kept out of the
+        // employee contribution series
+        assert_approx_eq!(
+            f64,
+            account.analysis.employer_contributions.get(2001).unwrap(),
+            1000.0
+        );
+        assert_approx_eq!(
+            f64,
+            account.analysis.contributions.get(2001).unwrap(),
+            500.0
+        );
+
+        let mut account = test_account();
+        account.employer_contribution = 1000.0;
+        account.contribution_type = ContributionOptions::FixedWithInflation;
+        account.init(None, &settings).unwrap();
+        account.simulate(2001, &totals, &settings, None).unwrap();
+        assert_approx_eq!(
+            f64,
+            account.analysis.employer_contributions.get(2001).unwrap(),
+            1050.0
+        );
+    }
+
+    #[test]
     fn hsa_rejects_unsupported_tax_status_at_init() {
         // Only the real HSA tax treatment is supported; anything else would
         // tax withdrawals that never arrive as income.
@@ -257,5 +370,66 @@ mod tests {
         let settings = test_settings_values();
         let err = account.init(None, &settings).unwrap_err();
         assert!(err.to_string().contains("HSA"));
+    }
+
+    #[test]
+    fn contribution_limit_covers_employer_money_first() {
+        let mut account = test_account();
+        account.end_in = YearInput::ConstantInt(2040);
+        account.employer_contribution = 300.0;
+        account.contribution_limit = Some(600.0);
+        account.catch_up = Some(1000.0);
+        let settings = Settings {
+            inflation_base: 0.0,
+            ..test_settings_values()
+        };
+        account.init(None, &settings).unwrap();
+        let mut totals = YearlyTotals::new();
+        totals.add_year(2000, false).unwrap();
+        // 300 from the employer leaves room for 300 of the 500 wanted
+        let impact = account.simulate(2000, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 300.0);
+        assert_approx_eq!(f64, impact.income_taxable, -300.0);
+        // born 1980: the catch-up from 55 (2035) makes room for all 500
+        totals.add_year(2035, false).unwrap();
+        let impact = account.simulate(2035, &totals, &settings, None).unwrap();
+        assert_approx_eq!(f64, impact.expense, 500.0);
+    }
+
+    #[test]
+    fn federal_limits_follow_the_cover_and_the_year() {
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::SelfOnly, 2025),
+            (4300.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::Family, 2025),
+            (8550.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::SelfOnly, 2026),
+            (4400.0, 1000.0)
+        );
+        assert_eq!(
+            federal_hsa_limit(HsaCoverage::Family, 2026),
+            (8750.0, 1000.0)
+        );
+        // outside the table: the nearest year
+        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2000).0, 8550.0);
+        assert_eq!(federal_hsa_limit(HsaCoverage::Family, 2040).0, 9000.0);
+    }
+
+    #[test]
+    fn older_files_default_to_self_only_cover() {
+        let account: Hsa = serde_json::from_str(
+            r#"{"name": "HSA", "table": {}, "startIn": 2000, "endIn": 2010,
+                "startOut": 2000, "endOut": 2020, "contributionValue": 100.0,
+                "contributionType": "fixed", "employerContribution": 0.0,
+                "yearlyReturn": 0.0,
+                "taxStatus": "contribute_pretax_untaxed_when_used", "notes": null}"#,
+        )
+        .unwrap();
+        assert_eq!(account.coverage, HsaCoverage::SelfOnly);
+        assert_eq!(account.contribution_limit, None);
     }
 }
