@@ -71,7 +71,7 @@ const CSV_TYPES = [
 /// Ask the user for a plan file.
 ///
 /// With `remember` set the file becomes the one "Save" writes back to; a file
-/// opened only for comparison must leave that alone.  Resolves to
+/// opened only for comparison, or for its actuals, must leave that alone.  Resolves to
 /// `{ name, text }`, or `null` if the user cancelled.
 export async function openJsonFile(remember = true) {
   if (hasFileSystemAccess) {

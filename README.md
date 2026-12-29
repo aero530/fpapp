@@ -280,5 +280,6 @@ The UI holds this entire blob as a `serde_json::Value`. It is only deserialised 
 - Add a claiming-age comparison, bracket-filling Roth conversions, withdrawal order by tax type, goal seek, scenarios, returns that change with age and a market-history Monte Carlo
 - Add Social Security statement import, Cash Flow, Checks and Built-in Figures pages, undo and redo, autosave and backups, and a printable report
 - Add closed accounts, a Yearly Update page, estimating a balance forward from an old one, and rolling one account into another
+- Add an Import Actuals page that fills in past years' spending and income, and Cash Today, from a file saved by the Ledger app
 - Contribution limits can be shared across one person's accounts, with the larger catch-up at 60 to 63; add the 2025-2028 deduction for over-65s, tax on a home-sale gain, and the couple's threshold for the additional Medicare tax
 - Work after claiming raises a Social Security estimate; compare both claiming ages for a couple, with break-even ages; add a market-drop scenario
