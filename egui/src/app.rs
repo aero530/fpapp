@@ -14,6 +14,7 @@ pub enum Page {
     CashFlow,
     Checks,
     YearlyUpdate,
+    ImportActuals,
     Figures,
     Settings,
     Account(String),
@@ -66,6 +67,8 @@ pub struct FpApp {
     pub ssa_estimates: HashMap<String, accounts::SsaEstimate>,
     /// A second plan to draw alongside this one.
     pub comparison: Option<Comparison>,
+    /// Past years' figures opened on the Import Actuals page.
+    pub actuals: Option<crate::actuals::Actuals>,
     /// Show dashboard amounts with inflation taken out.
     pub real_dollars: bool,
     /// Why the last analysis failed, if it did
@@ -145,6 +148,7 @@ impl FpApp {
             monte_carlo: None,
             ssa_estimates: HashMap::new(),
             comparison: None,
+            actuals: None,
             real_dollars: false,
             error: None,
             file_error: None,
@@ -375,6 +379,18 @@ impl FpApp {
                         Err(e) => {
                             self.file_error =
                                 Some(format!("Could not compare with {}: {}", name, e));
+                        }
+                    }
+                }
+                FileEvent::ActualsOpened { name, text } => {
+                    match crate::actuals::parse(&name, &text) {
+                        Ok(actuals) => {
+                            self.actuals = Some(actuals);
+                            self.status = None;
+                            self.file_error = None;
+                        }
+                        Err(e) => {
+                            self.file_error = Some(format!("Could not read {}: {}.", name, e));
                         }
                     }
                 }
@@ -735,6 +751,7 @@ impl eframe::App for FpApp {
                             Page::CashFlow => crate::cashflow::show(self, ui),
                             Page::Checks => crate::checks::show(self, ui),
                             Page::YearlyUpdate => crate::upkeep::show(self, ui),
+                            Page::ImportActuals => crate::actuals::show(self, ui),
                             Page::Figures => crate::checks::show_figures(ui),
                             Page::Settings => crate::settings_view::show(self, ui),
                             Page::Account(uuid) => {
@@ -856,6 +873,103 @@ mod tests {
     }
 
     #[test]
+    fn actuals_go_into_the_plan_and_undo_takes_them_back() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+        let before = harness.state().data.clone();
+        let expense = "c9c9c9c9-c9c9-c9c9-c9c9-c9c9c9c9c9c9";
+        let figure = |id: &str, year: u32, value: f64| {
+            serde_json::json!({ "accountId": id, "accountName": "x", "year": year,
+                                "value": value, "source": "Grocery" })
+        };
+        harness.state_mut().selected = Page::ImportActuals;
+        harness.state().file_io.inject(FileEvent::ActualsOpened {
+            name: String::from("fpapp-actuals.json"),
+            text: serde_json::json!({
+                "format": "fpapp-actuals", "version": 2, "generated": "2026-01-02",
+                "figures": [
+                    figure(expense, 2024, 41250.75),
+                    figure("not-in-the-plan", 2024, 1.0),
+                ],
+                "cash": { "asOf": "2024-12-31", "value": 8200.5, "source": "Checking" }
+            })
+            .to_string(),
+        });
+        harness.run();
+        // opening the file changes nothing
+        assert_eq!(harness.state().data, before);
+        assert_eq!(harness.state().suggested_file_name(), "sample_plan.json");
+        harness.get_by_label("Left out: not in this plan");
+        harness.get_by_label("Put 2 Figures into the Plan").click();
+        harness.run();
+        harness.step();
+        harness.run();
+        let app = harness.state();
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.data["accounts"][expense]["table"]["2024"], 41250.75);
+        assert_eq!(app.data["settings"]["cash"]["starting"], 8200.5);
+        assert!(app.modified && app.can_undo());
+
+        harness.state_mut().undo();
+        harness.run();
+        assert_eq!(harness.state().data, before);
+    }
+
+    #[test]
+    fn the_sample_actuals_all_fit_the_sample_plan() {
+        // in the layout the Ledger app writes, so this also checks the two agree
+        // on the file's layout
+        use egui_kittest::kittest::Queryable;
+        let text = include_str!("../../examples/sample_actuals.json");
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::Opened {
+            path: None,
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.state().file_io.inject(FileEvent::ActualsOpened {
+            name: String::from("sample_actuals.json"),
+            text: text.to_string(),
+        });
+        harness.state_mut().selected = Page::ImportActuals;
+        harness.run();
+        harness.state_mut().selected = Page::ImportActuals;
+        harness.run();
+        assert_eq!(harness.state().file_error, None);
+        harness.get_by_label("Put 6 Figures into the Plan").click();
+        harness.run();
+        assert!(
+            harness.state().error.is_none(),
+            "{:?}",
+            harness.state().error
+        );
+        harness.get_by_label("Put 0 Figures into the Plan");
+    }
+
+    #[test]
+    fn a_plan_opened_as_actuals_is_refused() {
+        let mut harness = harness();
+        harness.state().file_io.inject(FileEvent::ActualsOpened {
+            name: String::from("sample_plan.json"),
+            text: sample_plan(),
+        });
+        harness.run();
+        let app = harness.state();
+        assert!(app.actuals.is_none() && app.data.is_null());
+        assert!(
+            app.file_error
+                .as_deref()
+                .is_some_and(|e| e.contains("not an actuals file"))
+        );
+    }
+
+    #[test]
     fn a_broken_comparison_file_is_reported_and_ignored() {
         let mut harness = harness();
         harness.state().file_io.inject(FileEvent::ComparisonOpened {
@@ -922,6 +1036,7 @@ mod tests {
             Page::CashFlow,
             Page::Checks,
             Page::YearlyUpdate,
+            Page::ImportActuals,
             Page::Figures,
         ];
         pages.extend(uuids.into_iter().map(Page::Account));

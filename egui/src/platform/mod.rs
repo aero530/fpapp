@@ -42,6 +42,11 @@ pub enum FileEvent {
         name: String,
         text: String,
     },
+    /// A file of past years' figures was read, to be looked over.
+    ActualsOpened {
+        name: String,
+        text: String,
+    },
     /// A report (not the plan itself) was written out.
     Exported {
         name: String,

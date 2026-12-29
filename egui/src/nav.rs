@@ -134,6 +134,13 @@ pub fn show_nav(app: &mut FpApp, ui: &mut egui::Ui) {
                 app.selected = Page::YearlyUpdate;
             }
             if ui
+                .selectable_label(app.selected == Page::ImportActuals, "📥  Import Actuals")
+                .on_hover_text("Bring in past years' spending and balances from the Ledger app")
+                .clicked()
+            {
+                app.selected = Page::ImportActuals;
+            }
+            if ui
                 .selectable_label(app.selected == Page::Settings, "⚙  Settings")
                 .clicked()
             {
