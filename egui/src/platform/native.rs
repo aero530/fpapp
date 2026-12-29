@@ -44,6 +44,24 @@ impl FileIo {
         }
     }
 
+    /// Ask for a file of past years' figures.  The open plan and its file
+    /// location are left alone.
+    pub fn open_actuals(&self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return; // cancelled
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => self.finish(FileEvent::ActualsOpened {
+                name: file_name(&path),
+                text,
+            }),
+            Err(e) => self.finish(FileEvent::Failed(format!("Failed to open file: {}", e))),
+        }
+    }
+
     /// Ask where to put a report (CSV or HTML, by the name's ending) and
     /// write it.
     pub fn export(&self, suggested_name: &str, text: String) {

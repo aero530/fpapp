@@ -46,7 +46,11 @@ extern "C" {
 impl FileIo {
     /// Ask the user for a plan file and read it.
     pub fn open(&self) {
-        self.pick(true);
+        self.pick(true, |name, text| FileEvent::Opened {
+            path: None,
+            name,
+            text,
+        });
     }
 
     /// A new plan has no file: the next "Save" must ask where to put it.
@@ -67,7 +71,16 @@ impl FileIo {
     /// Ask for a second plan file to compare against.  The file "Save" writes
     /// back to is left alone.
     pub fn open_comparison(&self) {
-        self.pick(false);
+        self.pick(false, |name, text| FileEvent::ComparisonOpened {
+            name,
+            text,
+        });
+    }
+
+    /// Ask for a file of past years' figures.  The file "Save" writes back to
+    /// is left alone.
+    pub fn open_actuals(&self) {
+        self.pick(false, |name, text| FileEvent::ActualsOpened { name, text });
     }
 
     /// Ask where to put a CSV report and write it.
@@ -90,20 +103,15 @@ impl FileIo {
         });
     }
 
-    fn pick(&self, as_plan: bool) {
+    /// Ask for a file and report it as `event`.  With `as_plan` set it becomes
+    /// the one "Save" writes back to, once it has loaded.
+    fn pick(&self, as_plan: bool, event: fn(String, String) -> FileEvent) {
         let io = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match open_json_file(as_plan).await {
                 Ok(result) if is_nothing(&result) => {} // cancelled
                 Ok(result) => match (field(&result, "name"), field(&result, "text")) {
-                    (Some(name), Some(text)) if as_plan => io.finish(FileEvent::Opened {
-                        path: None,
-                        name,
-                        text,
-                    }),
-                    (Some(name), Some(text)) => {
-                        io.finish(FileEvent::ComparisonOpened { name, text })
-                    }
+                    (Some(name), Some(text)) => io.finish(event(name, text)),
                     _ => io.finish(FileEvent::Failed(String::from(
                         "Failed to open file: the browser returned no contents.",
                     ))),

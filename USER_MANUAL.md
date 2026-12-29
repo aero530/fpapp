@@ -14,6 +14,7 @@ The Financial Planner models your income, savings, expenses, and debt over your 
 │  Cash Flow      │    Settings / Account form)                   │
 │  Checks         │                                               │
 │  Yearly Update  │                                               │
+│  Import Actuals │                                               │
 │  ⚙  Settings    │                                               │
 │  ─────────────  │                                               │
 │  ▸ Income (1)   │                                               │
@@ -26,7 +27,7 @@ The Financial Planner models your income, savings, expenses, and debt over your 
 ```
 
 The **sidebar** on the left is always visible. It contains:
-- Navigation links to the Dashboard, Cash Flow, Checks, Yearly Update, Settings and Built-in Figures pages
+- Navigation links to the Dashboard, Cash Flow, Checks, Yearly Update, Import Actuals, Settings and Built-in Figures pages
 - A scrollable account tree, grouped by account type
 - Messages at the bottom: errors, warnings and the result of the last file action. Drag the line above the section to make it taller or shorter; it scrolls when there is more than fits.
 
@@ -206,6 +207,24 @@ Tick **Closed** at the top of one of those forms for an account that has been pa
 ### Yearly Update
 
 The **Yearly Update** page lists every open account that holds a balance, with the newest figure on record and a box for the balance at the end of last year. Work down the list with your statements once a year. Old figures are shown in orange; **Estimate** and **Unchanged** fill in a stand-in for an account you have no statement for.
+
+### Import Actuals
+
+The **Import Actuals** page fills in past years from the Ledger app, which keeps your bank and card transactions. On its **Retirement plan** page, match your spending categories to the expenses in this plan and save an actuals file; then click **Open Actuals File…** here.
+
+Each line shows what the plan has for that year now and what the file has. New and different figures are ticked. Untick any you do not want, then click **Put … Figures into the Plan**. Nothing changes before that, and one **Undo** takes all of it back.
+
+| Shown | Meaning |
+|---|---|
+| *will be replaced* | The plan has a different figure for that year |
+| *already in the plan* | The same figure is there: nothing to do |
+| *Left out* | The account is closed or not in this plan, it is not an income or an expense, or the figure is below zero where the plan needs zero or more |
+
+The file can also carry **Cash Today**: what your everyday bank accounts held, less what the cards owed, on the last day before the plan starts. It goes into the Cash Today setting. When the figure is from another year than the plan starts from, it is left unticked and says so.
+
+Balances of savings, retirement, HSA and college accounts, loans and mortgages are not in the file: enter those from statements on the **Yearly Update** page. The Ledger app shows what you paid into each, beside what this plan assumes, so you can correct a contribution or payment here.
+
+Spending and income are totals for the year. A recorded year replaces the plan's own calculation for that year, so bring in only years that are complete. Income should be gross pay: paychecks in a bank account have already had tax taken out, and the plan would tax them again.
 
 ### Date fields — year input format
 
@@ -629,7 +648,7 @@ The simulator favors clarity over tax-code fidelity. Keep these simplifications 
 
 **Test the plan against bad markets.** *Run Monte Carlo* on the Dashboard shows how often the money lasts when returns vary. A plan that only works with average returns every year is fragile.
 
-**Keep it current.** Once a year, open *Yearly Update* and enter each account's balance from its statement; close the accounts you no longer hold.
+**Keep it current.** Once a year, open *Yearly Update* and enter each account's balance from its statement; close the accounts you no longer hold. If you keep your transactions in the Ledger app, *Import Actuals* fills in last year's spending and the cash you hold as well.
 
 **Compare scenarios side by side.** Add a scenario on the Dashboard for a different retirement age, spending level or market. For changes a scenario cannot make (a Roth conversion, a different house), save a copy of the plan and use *Compare With...* to overlay the two.
 
